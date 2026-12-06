@@ -130,6 +130,7 @@ list(APPEND SOURCE
     NtMapViewOfSection.c
     NtMapViewOfSection_ImageZeroBits.c
     NtMapViewOfSection_KernelWriteCopy.c
+    NtMapViewOfSection_LargeRelocation.c
     NtKeDispatcherTransitions.c
     NtKeHandoff.c
     NtKeyedEvent.c

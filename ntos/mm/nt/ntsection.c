@@ -17,6 +17,7 @@
 #define MI_IMAGE32_RELOCATION_HIGHEST 0x77FFFFFFULL
 #define MI_IMAGE32_EXECUTABLE_RANGE 0x1000000ULL
 #define MI_IMAGE32_BIAS_SLOTS 256
+#define MI_IMAGE_RELOCATION_STAGED_PAGES 64
 
 POBJECT_TYPE MmSectionObjectType;
 
@@ -579,11 +580,55 @@ MiReadImageClrFlags(
     ExFreePoolWithTag(Buffer, 'cImM');
 }
 
+typedef struct _MI_IMAGE_RELOCATION_STAGE
+{
+    PUCHAR *Pages;
+    ULONG PageCount;
+    ULONG StagedCount;
+    BOOLEAN Flushed;
+    ULONG Staged[MI_IMAGE_RELOCATION_STAGED_PAGES];
+} MI_IMAGE_RELOCATION_STAGE, *PMI_IMAGE_RELOCATION_STAGE;
+
+static
+VOID
+MiImageRelocationDiscard(
+    _Inout_ PMI_IMAGE_RELOCATION_STAGE Stage)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Stage->StagedCount; Index++)
+    {
+        ULONG Page = Stage->Staged[Index];
+
+        MI_ASSERT(Page < Stage->PageCount && Stage->Pages[Page] != NULL);
+        ExFreePoolWithTag(Stage->Pages[Page], 'rImM');
+        Stage->Pages[Page] = NULL;
+    }
+    Stage->StagedCount = 0;
+}
+
+static
+NTSTATUS
+MiImageRelocationFlush(
+    _Inout_ PMI_CONTROL_AREA Control,
+    _Inout_ PMI_IMAGE_RELOCATION_STAGE Stage)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (Stage->StagedCount != 0)
+    {
+        Stage->Flushed = TRUE;
+        Status = MiReplaceImagePages(Control->Segment, Stage->Pages, Stage->PageCount);
+    }
+    MiImageRelocationDiscard(Stage);
+    return Status;
+}
+
 static
 NTSTATUS
 MiImageRelocationBytes(
     _Inout_ PMI_CONTROL_AREA Control,
-    _Inout_ PUCHAR *Pages,
+    _Inout_ PMI_IMAGE_RELOCATION_STAGE Stage,
     _In_ ULONG64 Address,
     _Inout_updates_bytes_(Length) PVOID Buffer,
     _In_ ULONG Length,
@@ -599,13 +644,23 @@ MiImageRelocationBytes(
         ULONG Page = (ULONG)((Address + Done) >> PAGE_SHIFT);
         ULONG Offset = (ULONG)((Address + Done) & (PAGE_SIZE - 1));
         ULONG Bytes = min(Length - Done, PAGE_SIZE - Offset);
+        PUCHAR *Pages = Stage->Pages;
         NTSTATUS Status;
 
+        MI_ASSERT(Page < Stage->PageCount);
         if (Pages[Page] == NULL)
         {
+            if (Stage->StagedCount == MI_IMAGE_RELOCATION_STAGED_PAGES)
+            {
+                Status = MiImageRelocationFlush(Control, Stage);
+                if (!NT_SUCCESS(Status))
+                    return Status;
+            }
+            MI_ASSERT(Stage->StagedCount < MI_IMAGE_RELOCATION_STAGED_PAGES);
             Pages[Page] = ExAllocatePoolWithTag(PagedPool, PAGE_SIZE, 'rImM');
             if (Pages[Page] == NULL)
                 return STATUS_INSUFFICIENT_RESOURCES;
+            Stage->Staged[Stage->StagedCount++] = Page;
             (VOID)MiSegmentFaultIn(Control->Segment, Page, MI_MAX_FILE_IO_PAGES - 1);
             Status = MiReadImageSegment(Control->Segment, (ULONG64)Page << PAGE_SHIFT, Pages[Page], PAGE_SIZE);
             if (!NT_SUCCESS(Status))
@@ -694,6 +749,132 @@ MiRelocateArmMov32(
 
 static
 NTSTATUS
+MiWalkImageRelocations(
+    _Inout_ PMI_CONTROL_AREA Control,
+    _In_reads_bytes_(Length) PUCHAR Relocations,
+    _In_ ULONG Length,
+    _In_ ULONG64 Delta,
+    _Inout_opt_ PMI_IMAGE_RELOCATION_STAGE Stage,
+    _Out_ PBOOLEAN Invalid,
+    _Out_ PBOOLEAN Unsupported)
+{
+    PSECTION_IMAGE_INFORMATION Information = &Control->ImageInformation;
+    ULONG Position = 0;
+    NTSTATUS Status;
+
+    *Invalid = FALSE;
+    *Unsupported = FALSE;
+    while (Position < Length)
+    {
+        IMAGE_BASE_RELOCATION Block;
+        ULONG EntryPosition;
+
+        if (Length - Position < sizeof(Block))
+        {
+            *Invalid = TRUE;
+            return STATUS_SUCCESS;
+        }
+        RtlCopyMemory(&Block, Relocations + Position, sizeof(Block));
+        if (Block.SizeOfBlock < sizeof(Block) || Block.SizeOfBlock > Length - Position ||
+            (Block.SizeOfBlock & (sizeof(USHORT) - 1)) || Block.VirtualAddress >= Control->ImageSize)
+        {
+            *Invalid = TRUE;
+            return STATUS_SUCCESS;
+        }
+        EntryPosition = sizeof(Block);
+        while (EntryPosition < Block.SizeOfBlock)
+        {
+            USHORT Entry;
+            USHORT Type;
+            SHORT Adjustment = 0;
+            ULONG Bytes;
+            ULONG64 Address;
+            ULONGLONG Value = 0;
+
+            RtlCopyMemory(&Entry, Relocations + Position + EntryPosition, sizeof(Entry));
+            EntryPosition += sizeof(Entry);
+            Type = Entry >> 12;
+            Address = (ULONG64)Block.VirtualAddress + (Entry & 0xFFF);
+            switch (Type)
+            {
+                case IMAGE_REL_BASED_ABSOLUTE:
+                    continue;
+                case IMAGE_REL_BASED_HIGH:
+                case IMAGE_REL_BASED_LOW:
+                    Bytes = sizeof(USHORT);
+                    break;
+                case IMAGE_REL_BASED_HIGHADJ:
+                    if (Block.SizeOfBlock - EntryPosition < sizeof(Adjustment))
+                    {
+                        *Invalid = TRUE;
+                        return STATUS_SUCCESS;
+                    }
+                    RtlCopyMemory(&Adjustment, Relocations + Position + EntryPosition, sizeof(Adjustment));
+                    EntryPosition += sizeof(Adjustment);
+                    Bytes = sizeof(USHORT);
+                    break;
+                case IMAGE_REL_BASED_HIGHLOW:
+                    Bytes = sizeof(ULONG);
+                    break;
+                case IMAGE_REL_BASED_DIR64:
+                    Bytes = sizeof(ULONGLONG);
+                    break;
+                case IMAGE_REL_BASED_ARM_MOV32:
+                case IMAGE_REL_BASED_THUMB_MOV32:
+                    if (Information->Machine != IMAGE_FILE_MACHINE_ARMNT)
+                    {
+                        *Unsupported = TRUE;
+                        return STATUS_SUCCESS;
+                    }
+                    Bytes = 2 * sizeof(ULONG);
+                    break;
+                default:
+                    *Unsupported = TRUE;
+                    return STATUS_SUCCESS;
+            }
+            if (Stage == NULL)
+            {
+                if (Address > Control->ImageSize || Bytes > Control->ImageSize - Address)
+                {
+                    *Invalid = TRUE;
+                    return STATUS_SUCCESS;
+                }
+                continue;
+            }
+            Status = MiImageRelocationBytes(Control, Stage, Address, &Value, Bytes, FALSE);
+            if (!NT_SUCCESS(Status))
+            {
+                *Invalid = (BOOLEAN)(Status == STATUS_INVALID_IMAGE_FORMAT || Status == STATUS_ACCESS_VIOLATION);
+                return *Invalid ? STATUS_SUCCESS : Status;
+            }
+            if (Type == IMAGE_REL_BASED_ARM_MOV32 || Type == IMAGE_REL_BASED_THUMB_MOV32)
+            {
+                if (!MiRelocateArmMov32(Type == IMAGE_REL_BASED_THUMB_MOV32, &Value, (ULONG)Delta))
+                {
+                    *Invalid = TRUE;
+                    return STATUS_SUCCESS;
+                }
+            }
+            else if (Type == IMAGE_REL_BASED_HIGH)
+                Value = ((Value << 16) + Delta) >> 16;
+            else if (Type == IMAGE_REL_BASED_LOW)
+                Value += (USHORT)Delta;
+            else if (Type == IMAGE_REL_BASED_HIGHADJ)
+                Value = ((Value << 16) + (LONGLONG)Adjustment + Delta + 0x8000) >> 16;
+            else
+                Value += Delta;
+            Status = MiImageRelocationBytes(Control, Stage, Address, &Value, Bytes, TRUE);
+            if (!NT_SUCCESS(Status))
+                return Status;
+        }
+        Position += Block.SizeOfBlock;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
 MiRelocateImageControlArea(
     _Inout_ PMI_CONTROL_AREA Control,
     _In_ ULONG HeaderOffset,
@@ -712,9 +893,9 @@ MiRelocateImageControlArea(
     BOOLEAN Reserved = FALSE;
     BOOLEAN Applied = FALSE;
     LONG Bias, Previous;
-    ULONG Seed, Page, Position = 0;
+    ULONG Seed;
     PUCHAR Relocations = NULL;
-    PUCHAR *Pages = NULL;
+    MI_IMAGE_RELOCATION_STAGE Stage = {0};
     ULONG Length = Directory ? Directory->Size : 0;
     BOOLEAN Invalid = FALSE;
     BOOLEAN Unsupported = FALSE;
@@ -796,119 +977,31 @@ MiRelocateImageControlArea(
         }
     }
 
-    Pages = ExAllocatePoolWithTag(PagedPool, (SIZE_T)PageCount * sizeof(*Pages), 'rImM');
-    if (Pages == NULL)
+    Status = MiWalkImageRelocations(Control, Relocations, Length, Delta, NULL, &Invalid, &Unsupported);
+    if (!NT_SUCCESS(Status) || Invalid || Unsupported)
+        goto Done;
+
+    Stage.Pages = ExAllocatePoolWithTag(PagedPool, (SIZE_T)PageCount * sizeof(*Stage.Pages), 'rImM');
+    if (Stage.Pages == NULL)
     {
         Status = STATUS_INSUFFICIENT_RESOURCES;
         goto Done;
     }
-    RtlZeroMemory(Pages, (SIZE_T)PageCount * sizeof(*Pages));
+    RtlZeroMemory(Stage.Pages, (SIZE_T)PageCount * sizeof(*Stage.Pages));
+    Stage.PageCount = PageCount;
 
-    while (Position < Length)
-    {
-        IMAGE_BASE_RELOCATION Block;
-        ULONG EntryPosition;
+    Status = MiWalkImageRelocations(Control, Relocations, Length, Delta, &Stage, &Invalid, &Unsupported);
+    if (!NT_SUCCESS(Status) || Invalid || Unsupported)
+        goto Done;
 
-        if (Length - Position < sizeof(Block))
-        {
-            Invalid = TRUE;
-            goto Done;
-        }
-        RtlCopyMemory(&Block, Relocations + Position, sizeof(Block));
-        if (Block.SizeOfBlock < sizeof(Block) || Block.SizeOfBlock > Length - Position ||
-            (Block.SizeOfBlock & (sizeof(USHORT) - 1)) || Block.VirtualAddress >= Control->ImageSize)
-        {
-            Invalid = TRUE;
-            goto Done;
-        }
-        EntryPosition = sizeof(Block);
-        while (EntryPosition < Block.SizeOfBlock)
-        {
-            USHORT Entry;
-            USHORT Type;
-            SHORT Adjustment = 0;
-            ULONG Bytes;
-            ULONG64 Address;
-            ULONGLONG Value = 0;
-
-            RtlCopyMemory(&Entry, Relocations + Position + EntryPosition, sizeof(Entry));
-            EntryPosition += sizeof(Entry);
-            Type = Entry >> 12;
-            Address = (ULONG64)Block.VirtualAddress + (Entry & 0xFFF);
-            switch (Type)
-            {
-                case IMAGE_REL_BASED_ABSOLUTE:
-                    continue;
-                case IMAGE_REL_BASED_HIGH:
-                case IMAGE_REL_BASED_LOW:
-                    Bytes = sizeof(USHORT);
-                    break;
-                case IMAGE_REL_BASED_HIGHADJ:
-                    if (Block.SizeOfBlock - EntryPosition < sizeof(Adjustment))
-                    {
-                        Invalid = TRUE;
-                        goto Done;
-                    }
-                    RtlCopyMemory(&Adjustment, Relocations + Position + EntryPosition, sizeof(Adjustment));
-                    EntryPosition += sizeof(Adjustment);
-                    Bytes = sizeof(USHORT);
-                    break;
-                case IMAGE_REL_BASED_HIGHLOW:
-                    Bytes = sizeof(ULONG);
-                    break;
-                case IMAGE_REL_BASED_DIR64:
-                    Bytes = sizeof(ULONGLONG);
-                    break;
-                case IMAGE_REL_BASED_ARM_MOV32:
-                case IMAGE_REL_BASED_THUMB_MOV32:
-                    if (Information->Machine != IMAGE_FILE_MACHINE_ARMNT)
-                    {
-                        Unsupported = TRUE;
-                        goto Done;
-                    }
-                    Bytes = 2 * sizeof(ULONG);
-                    break;
-                default:
-                    Unsupported = TRUE;
-                    goto Done;
-            }
-            Status = MiImageRelocationBytes(Control, Pages, Address, &Value, Bytes, FALSE);
-            if (!NT_SUCCESS(Status))
-            {
-                Invalid = (BOOLEAN)(Status == STATUS_INVALID_IMAGE_FORMAT || Status == STATUS_ACCESS_VIOLATION);
-                goto Done;
-            }
-            if (Type == IMAGE_REL_BASED_ARM_MOV32 || Type == IMAGE_REL_BASED_THUMB_MOV32)
-            {
-                if (!MiRelocateArmMov32(Type == IMAGE_REL_BASED_THUMB_MOV32, &Value, (ULONG)Delta))
-                {
-                    Invalid = TRUE;
-                    goto Done;
-                }
-            }
-            else if (Type == IMAGE_REL_BASED_HIGH)
-                Value = ((Value << 16) + Delta) >> 16;
-            else if (Type == IMAGE_REL_BASED_LOW)
-                Value += (USHORT)Delta;
-            else if (Type == IMAGE_REL_BASED_HIGHADJ)
-                Value = ((Value << 16) + (LONGLONG)Adjustment + Delta + 0x8000) >> 16;
-            else
-                Value += Delta;
-            Status = MiImageRelocationBytes(Control, Pages, Address, &Value, Bytes, TRUE);
-            if (!NT_SUCCESS(Status))
-                goto Done;
-        }
-        Position += Block.SizeOfBlock;
-    }
-
-    Status = MiImageRelocationBytes(Control, Pages,
+    Status = MiImageRelocationBytes(Control, &Stage,
                                      HeaderOffset + (Control->Image64
                                          ? FIELD_OFFSET(IMAGE_NT_HEADERS64, OptionalHeader.ImageBase)
                                          : FIELD_OFFSET(IMAGE_NT_HEADERS32, OptionalHeader.ImageBase)),
                                      &Base, Control->Image64 ? sizeof(ULONGLONG) : sizeof(ULONG), TRUE);
     if (!NT_SUCCESS(Status))
         goto Done;
-    Status = MiReplaceImagePages(Control->Segment, Pages, PageCount);
+    Status = MiImageRelocationFlush(Control, &Stage);
     if (NT_SUCCESS(Status))
     {
         Control->BasedAddress = (PVOID)(ULONG_PTR)Base;
@@ -927,16 +1020,18 @@ Done:
     {
         MiImageWindowRelease(Window, Base, WindowSize);
     }
-    if (Pages != NULL)
+    if (Stage.Pages != NULL)
     {
-        for (Page = 0; Page < PageCount; Page++)
-            if (Pages[Page] != NULL)
-                ExFreePoolWithTag(Pages[Page], 'rImM');
-        ExFreePoolWithTag(Pages, 'rImM');
+        MiImageRelocationDiscard(&Stage);
+        ExFreePoolWithTag(Stage.Pages, 'rImM');
     }
     if (Relocations != NULL)
         ExFreePoolWithTag(Relocations, 'rImM');
-    if (Invalid || Unsupported)
+    if ((Invalid || Unsupported) && Stage.Flushed)
+    {
+        Status = STATUS_INVALID_IMAGE_FORMAT;
+    }
+    else if (Invalid || Unsupported)
     {
         Information->ImageDynamicallyRelocated = FALSE;
         Status = (Invalid && Information->Machine == IMAGE_FILE_MACHINE_ARM64)

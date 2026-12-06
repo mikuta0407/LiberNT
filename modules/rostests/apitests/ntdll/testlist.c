@@ -118,6 +118,7 @@ extern void func_NtLoadUnloadKey(void);
 extern void func_NtMapViewOfSection(void);
 extern void func_NtMapViewOfSection_ImageZeroBits(void);
 extern void func_NtMapViewOfSection_KernelWriteCopy(void);
+extern void func_NtMapViewOfSection_LargeRelocation(void);
 extern void func_NtKeDispatcherTransitions(void);
 extern void func_NtKeHandoff(void);
 extern void func_NtKeyedEvent(void);
@@ -436,6 +437,7 @@ const struct test winetest_testlist[] =
     { "NtMapViewOfSection",             func_NtMapViewOfSection },
     { "NtMapViewOfSection_ImageZeroBits", func_NtMapViewOfSection_ImageZeroBits },
     { "NtMapViewOfSection_KernelWriteCopy", func_NtMapViewOfSection_KernelWriteCopy },
+    { "NtMapViewOfSection_LargeRelocation", func_NtMapViewOfSection_LargeRelocation },
     { "NtKeDispatcherTransitions",       func_NtKeDispatcherTransitions },
     { "NtKeHandoff",                     func_NtKeHandoff },
     { "NtKeyedEvent",                    func_NtKeyedEvent },
