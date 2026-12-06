@@ -24,6 +24,7 @@ if(ARCH STREQUAL "arm")
 endif()
 
 add_library(nvs_neutral STATIC ${NVS_CORE_SOURCES} ${NVS_NT_SOURCES} ${NVS_ARCH_SOURCES})
+target_compile_definitions(nvs_neutral PRIVATE CONFIG_SMP)
 
 target_include_directories(nvs_neutral PRIVATE
     ${REACTOS_SOURCE_DIR}/sdk/lib/apisets
