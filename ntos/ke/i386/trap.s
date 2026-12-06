@@ -201,6 +201,55 @@ _KiConvertToGuiThread@0:
 
     ret
 
+EXTERN _MmCreateKernelStack@8:PROC
+EXTERN _MmDeleteKernelStack@8:PROC
+EXTERN _KeSwitchKernelStack@8:PROC
+EXTERN @KiSystemServiceHandler@8:PROC
+
+PUBLIC @KiSwitchToGuiStack@8
+@KiSwitchToGuiStack@8:
+
+    push ebx
+    push esi
+    mov ebx, ecx
+    mov esi, edx
+
+    mov eax, fs:[KPCR_CURRENT_THREAD]
+    push dword ptr [eax + KTHREAD_TRAP_FRAME]
+    mov [eax + KTHREAD_TRAP_FRAME], ebx
+
+    sti
+    push 0
+    push 1
+    call _MmCreateKernelStack@8
+    test eax, eax
+    jz NoGuiStack
+
+    lea ecx, [eax - KERNEL_LARGE_STACK_COMMIT]
+    push ecx
+    push eax
+    call _KeSwitchKernelStack@8
+
+    push 0
+    push eax
+    call _MmDeleteKernelStack@8
+
+    cli
+    mov eax, fs:[KPCR_CURRENT_THREAD]
+    mov ecx, [eax + KTHREAD_TRAP_FRAME]
+    pop dword ptr [eax + KTHREAD_TRAP_FRAME]
+    mov edx, esi
+    mov esp, ecx
+    KiCallHandler @KiSystemServiceHandler@8
+
+NoGuiStack:
+    cli
+    mov eax, fs:[KPCR_CURRENT_THREAD]
+    pop dword ptr [eax + KTHREAD_TRAP_FRAME]
+    pop esi
+    pop ebx
+    ret
+
 PUBLIC _KiSystemCallTrampoline@12
 _KiSystemCallTrampoline@12:
     push ebp

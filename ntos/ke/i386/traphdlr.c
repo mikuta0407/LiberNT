@@ -1456,6 +1456,16 @@ KiSystemServiceHandler(
 
     Thread = KeGetCurrentThread();
 
+    /* Nothing on this stack may outlive the move, so a first windowing call moves before the frame is set up */
+    if (KiUserTrap(TrapFrame) &&
+        (((SystemCallNumber >> SERVICE_TABLE_SHIFT) & SERVICE_TABLE_MASK) & SERVICE_TABLE_TEST) &&
+        !Thread->GuiThread && !Thread->LargeStack)
+    {
+        ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+        KiSwitchToGuiStack(TrapFrame, Arguments);
+        ASSERT(!Thread->LargeStack);
+    }
+
     /* Set debug header */
     KiFillTrapFrameDebug(TrapFrame);
 
@@ -1524,7 +1534,10 @@ KiSystemServiceHandler(
             goto ExitCall;
         }
 
-        Status = KiConvertToGuiThread();
+        if (KiUserTrap(TrapFrame) && !Thread->LargeStack)
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+        else
+            Status = KiConvertToGuiThread();
 
         TrapFrame = *(volatile PVOID*)&Thread->TrapFrame;
         DescriptorTable = (PVOID)(*(volatile ULONG_PTR*)&Thread->ServiceTable + Offset);

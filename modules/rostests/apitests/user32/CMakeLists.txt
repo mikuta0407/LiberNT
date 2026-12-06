@@ -94,6 +94,7 @@ list(APPEND SOURCE
     GetUserObjectInformation.c
     GetWindowPlacement.c
     GhostWindow.c
+    GuiThreadConversion.c
     GW_ENABLEDPOPUP.c
     HiddenChildWindowPos.c
     ImeWindow.c
