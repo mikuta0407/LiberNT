@@ -100,6 +100,7 @@ extern void func_GetTitleBarInfoEx(void);
 extern void func_GetUserObjectInformation(void);
 extern void func_GetWindowPlacement(void);
 extern void func_GhostWindow(void);
+extern void func_GuiThreadConversion(void);
 extern void func_GW_ENABLEDPOPUP(void);
 extern void func_HiddenChildWindowPos(void);
 extern void func_ImeWindow(void);
@@ -307,6 +308,7 @@ const struct test winetest_testlist[] =
     { "GetUserObjectInformation", func_GetUserObjectInformation },
     { "GetWindowPlacement", func_GetWindowPlacement },
     { "GhostWindow", func_GhostWindow },
+    { "GuiThreadConversion", func_GuiThreadConversion },
     { "GW_ENABLEDPOPUP", func_GW_ENABLEDPOPUP },
     { "HiddenChildWindowPos", func_HiddenChildWindowPos },
     { "ImeWindow", func_ImeWindow },

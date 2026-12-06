@@ -732,6 +732,12 @@ KiConvertToGuiThread(
     VOID
 );
 
+VOID
+FASTCALL
+KiSwitchToGuiStack(
+    _In_ PKTRAP_FRAME TrapFrame,
+    _In_ PVOID Arguments);
+
 DECLSPEC_NORETURN
 VOID
 FASTCALL
