@@ -11,6 +11,7 @@
 /* GLOBALS *****************************************************************/
 
 #define NTFS_CACHED_GROWTH_LIMIT     (64 * 1024 * 1024)
+#define NTFS_WRITE_MAP_CHUNK         (16 * 1024 * 1024)
 
 typedef struct _NTFS_CACHED_GROWTH
 {
@@ -762,6 +763,62 @@ NtfsTransferResidentWrite(_In_ void *Context, _In_ struct DataRun *Runs,
     return Status;
 }
 
+static
+NTSTATUS
+NtfsWriteFileDataByChunks(_In_ PNtfsFileRecord FileRec,
+                          _In_ AttributeType RequestedType,
+                          _In_opt_ PWSTR RequestedStream,
+                          _In_ PMDL Mdl,
+                          _In_ LARGE_INTEGER ByteOffset,
+                          _Inout_ PULONG Length)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG Done = 0;
+
+    ASSERT(Mdl != NULL && Mdl->Next == NULL);
+    ASSERT(MmGetMdlByteCount(Mdl) >= *Length);
+    ASSERT(ByteOffset.QuadPart >= 0);
+
+    while (NT_SUCCESS(Status) && Done < *Length)
+    {
+        PUCHAR Va = (PUCHAR)MmGetMdlVirtualAddress(Mdl) + Done;
+        ULONG Chunk = min(*Length - Done, NTFS_WRITE_MAP_CHUNK);
+        ULONG Requested = Chunk;
+        LARGE_INTEGER Offset;
+        PUCHAR Data;
+        PMDL Partial;
+
+        Partial = IoAllocateMdl(Va, Chunk, FALSE, FALSE, NULL);
+        if (!Partial)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            break;
+        }
+        IoBuildPartialMdl(Mdl, Partial, Va, Chunk);
+        Data = MmGetSystemAddressForMdlSafe(Partial, NormalPagePriority);
+        if (Data)
+        {
+            Offset.QuadPart = ByteOffset.QuadPart + Done;
+            Status = NtfsFileRecordWriteFileData(FileRec, RequestedType, RequestedStream, Data, &Chunk, &Offset);
+            MmPrepareMdlForReuse(Partial);
+        }
+        else
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+        }
+        IoFreeMdl(Partial);
+        if (!NT_SUCCESS(Status))
+            break;
+        ASSERT(Chunk <= Requested);
+        Done += Chunk;
+        if (Chunk != Requested)
+            break;
+    }
+
+    *Length = Done;
+    return Status;
+}
+
 _Function_class_(IRP_MJ_WRITE)
 _Function_class_(DRIVER_DISPATCH)
 NTSTATUS
@@ -909,12 +966,12 @@ NtfsFsdWrite(_In_ PDEVICE_OBJECT VolumeDeviceObject,
         }
         if (Irp->MdlAddress)
         {
-            Buffer = GetBuffer(Irp);
-            if (!Buffer || Irp->MdlAddress->Next || MmGetMdlByteCount(Irp->MdlAddress) < Length)
+            if (Irp->MdlAddress->Next || MmGetMdlByteCount(Irp->MdlAddress) < Length)
             {
                 Status = STATUS_INVALID_USER_BUFFER;
                 goto Complete;
             }
+            Buffer = NULL;
         }
     }
 
@@ -966,6 +1023,15 @@ NtfsFsdWrite(_In_ PDEVICE_OBJECT VolumeDeviceObject,
         ((ULONGLONG)ByteOffset.QuadPart % VolCB->BytesPerSector || Length % VolCB->BytesPerSector) &&
         NtfsClustersCoverCacheBlocksKm((ULONGLONG)VolCB->BytesPerSector * NtfsVolumeGetSectorsPerCluster(VolCB->DiskVolume)))
     {
+        if (!Buffer)
+        {
+            Buffer = GetBuffer(Irp);
+            if (!Buffer)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                goto Complete;
+            }
+        }
         ThroughRuns = NtfsWriteUnalignedThrough(VolCB, FileCB, ByteOffset.QuadPart, Length, Buffer, &Status);
         if (ThroughRuns)
         {
@@ -1099,6 +1165,17 @@ NtfsFsdWrite(_In_ PDEVICE_OBJECT VolumeDeviceObject,
         }
     }
 
+    if (!Buffer && Length != 0 && Length <= NTFS_WRITE_MAP_CHUNK)
+    {
+        Buffer = GetBuffer(Irp);
+        if (!Buffer)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Complete;
+        }
+    }
+    ASSERT(Buffer || Length == 0 || (!PagingIo && Irp->MdlAddress && Length > NTFS_WRITE_MAP_CHUNK));
+
     /*
      * A paging write hands us the section's own pages. Passing them straight
      * through means the storage stack probes and locks pages that Mm has
@@ -1114,7 +1191,7 @@ NtfsFsdWrite(_In_ PDEVICE_OBJECT VolumeDeviceObject,
         }
     }
 
-    if (!PagingIo && Length && RequestedType == TypeData && !RequestedStream && FileCB->StreamCB &&
+    if (!PagingIo && Buffer && Length && RequestedType == TypeData && !RequestedStream && FileCB->StreamCB &&
         ByteOffset.QuadPart >= 0 && (ULONGLONG)ByteOffset.QuadPart + Length > PAGE_SIZE &&
         NtfsClustersCoverCacheBlocksKm((ULONGLONG)VolCB->BytesPerSector * NtfsVolumeGetSectorsPerCluster(DiskVolume)))
     {
@@ -1150,7 +1227,9 @@ NtfsFsdWrite(_In_ PDEVICE_OBJECT VolumeDeviceObject,
         Status = FileCB->StreamCB->Deleted ? STATUS_FILE_DELETED :
                  NtfsFileRecordWriteResident(FileRec, Buffer, Length, Write.Offset, NtfsTransferResidentWrite, &Write, &Promoted);
     }
-    if (NT_SUCCESS(Status) && !PagingRuns && !Promoted)
+    if (NT_SUCCESS(Status) && !PagingRuns && !Promoted && !Buffer && Length != 0)
+        Status = NtfsWriteFileDataByChunks(FileRec, RequestedType, RequestedStream, Irp->MdlAddress, ByteOffset, &Length);
+    else if (NT_SUCCESS(Status) && !PagingRuns && !Promoted)
         Status = NtfsFileRecordWriteFileData(FileRec,
                                              RequestedType,
                                              RequestedStream,

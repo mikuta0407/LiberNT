@@ -191,6 +191,7 @@ list(APPEND SOURCE
     NtWnfState.c
     NtWriteFile.c
     NtWriteFileNonCached.c
+    NtWriteFileNonCachedLarge.c
     NtdllDefWindowProc.c
     probelib.c
     RtlAllocateHeap.c
