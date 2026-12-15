@@ -152,6 +152,7 @@ KMT_TESTFUNC Test_FsRtlExtrasNames;
 KMT_TESTFUNC Test_FsRtlExtrasMisc;
 KMT_TESTFUNC Test_FsRtlExtrasVdl;
 KMT_TESTFUNC Test_FsRtlExtrasEcpIrp;
+KMT_TESTFUNC Test_FsRtlExtrasNotify;
 KMT_TESTFUNC Test_WheaApi;
 KMT_TESTFUNC Test_PsAvailableCpus;
 KMT_TESTFUNC Test_PsPrefetching;
@@ -1066,6 +1067,7 @@ const KMT_TEST TestList[] =
     { "FsRtlExtrasMisc",                     Test_FsRtlExtrasMisc },
     { "FsRtlExtrasVdl",                      Test_FsRtlExtrasVdl },
     { "FsRtlExtrasEcpIrp",                   Test_FsRtlExtrasEcpIrp },
+    { "FsRtlExtrasNotify",                   Test_FsRtlExtrasNotify },
     { "WheaApi",                            Test_WheaApi },
     { "PsAvailableCpus",                    Test_PsAvailableCpus },
     { "PsPrefetching",                      Test_PsPrefetching },
