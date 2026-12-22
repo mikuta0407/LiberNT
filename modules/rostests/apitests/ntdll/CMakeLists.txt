@@ -125,6 +125,7 @@ list(APPEND SOURCE
     NtAccessCheckByType.c
     NtAccessCheckByTypeResultList.c
     NtAdjustGroupsToken.c
+    ActivityIdControl.c
     NtAdjustPrivilegesToken.c
     NtAllocateVirtualMemory.c
     NtAllocateVirtualMemoryProtect.c
