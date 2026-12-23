@@ -39,7 +39,7 @@ static const PCWSTR RegeditKept[] =
 
 static const PCWSTR ConsoleKept[] =
 {
-    L"LiberNT", L"CACLS", L"ATTRIB", L"TASKLIST",
+    L"LiberNT", L"CACLS", L"TASKLIST",
 };
 
 static const PCWSTR DeskKept[] =
@@ -88,7 +88,6 @@ static const APP Apps[] =
 {
     { L"regedit.exe", RegeditKept, _countof(RegeditKept) },
     { L"system32\\cacls.exe", ConsoleKept, _countof(ConsoleKept) },
-    { L"system32\\attrib.exe", ConsoleKept, _countof(ConsoleKept) },
     { L"system32\\tasklist.exe", ConsoleKept, _countof(ConsoleKept) },
     { L"system32\\desk.cpl", DeskKept, _countof(DeskKept) },
     { L"system32\\notepad.exe", NotepadKept, _countof(NotepadKept) },
