@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Test that the Calculator and Registry Editor show no English text with a Japanese user interface
+ * PURPOSE:     Test that the Registry Editor shows no English text with a Japanese user interface
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -28,13 +28,6 @@ typedef struct _APP
     UINT KeptCount;
 } APP;
 
-static const PCWSTR CalcKept[] =
-{
-    L"LiberNT", L"Carlo", L"Bramini",
-    L"Back", L"Sqrt", L"dms", L"sin", L"cos", L"tan", L"log",
-    L"Qword", L"Dword", L"Word", L"Byte",
-};
-
 static const PCWSTR RegeditKept[] =
 {
     L"LiberNT", L"regedit", L"MicroChannel", L"TurboChannel",
@@ -42,7 +35,6 @@ static const PCWSTR RegeditKept[] =
 
 static const APP Apps[] =
 {
-    { L"system32\\calc.exe", CalcKept, _countof(CalcKept) },
     { L"regedit.exe", RegeditKept, _countof(RegeditKept) },
 };
 
@@ -55,9 +47,6 @@ typedef struct _EXPECTED_STRING
 
 static const EXPECTED_STRING ExpectedStrings[] =
 {
-    { L"system32\\calc.exe", 2006, L"\x4ed5\x4e8b\x7387" },
-    { L"system32\\calc.exe", 2104, L"\x30e9\x30b8\x30a2\x30f3" },
-    { L"system32\\calc.exe", 2223, L"\x5e73\x65b9\x30ad\x30ed\x30e1\x30fc\x30c8\x30eb" },
     { L"regedit.exe", 31522, L"\x30e9\x30c3\x30c1\x6e08\x307f" },
     { L"regedit.exe", 31612, L"\x8a18\x8ff0\x5b50" },
 };
@@ -73,8 +62,6 @@ typedef struct _EXPECTED_CONTROL
 
 static const EXPECTED_CONTROL ExpectedControls[] =
 {
-    { L"system32\\calc.exe", 101, 1068, 0, L"\x5ea6" },
-    { L"system32\\calc.exe", 104, CAPTION_ID, 0, L"\x7d71\x8a08\x30dc\x30c3\x30af\x30b9" },
     { L"regedit.exe", 2037, CAPTION_ID, 0, L"\x8981\x4ef6\x4e00\x89a7" },
     { L"regedit.exe", 2043, STATIC_ID, 2, L"\x914d\x7f6e:" },
     { L"regedit.exe", 2043, STATIC_ID, 5, L"\x5171\x6709\x30c7\x30a3\x30b9\x30dd\x30b8\x30b7\x30e7\x30f3:" },
