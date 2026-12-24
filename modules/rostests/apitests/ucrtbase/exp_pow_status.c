@@ -11,7 +11,13 @@
 #include <math.h>
 #include <string.h>
 
-#define STATUS_MASK (_SW_INEXACT | _SW_UNDERFLOW | _SW_OVERFLOW | _SW_ZERODIVIDE | _SW_INVALID | _SW_DENORMAL)
+#if defined(_M_IX86) || defined(_M_AMD64)
+#define DENORMAL_STATUS _SW_DENORMAL
+#else
+/* ARM and RISC-V raise no denormal-operand exception */
+#define DENORMAL_STATUS 0
+#endif
+#define STATUS_MASK (_SW_INEXACT | _SW_UNDERFLOW | _SW_OVERFLOW | _SW_ZERODIVIDE | _SW_INVALID | DENORMAL_STATUS)
 #define ERRNO_KEPT (-1)
 
 #define D_QNAN    0x7ff8000000000123ULL
@@ -30,6 +36,9 @@
 #define D_EIGHT   0x4020000000000000ULL
 #define D_M1030   0xc090180000000000ULL
 #define D_2M1030  0x0000100000000000ULL
+#define D_HALF    0x3fe0000000000000ULL
+#define D_Y1477_3125 0x4097154000000000ULL
+#define D_Y1477_375  0x4097158000000000ULL
 
 #define F_QNAN    0x7fc00123UL
 #define F_NQNAN   0xffc00123UL
@@ -85,6 +94,8 @@ static const ROW Rows[] =
     { PowF,  "powf(snan, 0)",   F_SNAN,  F_ZERO,  F_QNAN,  ERRNO_KEPT, 0 },
     { PowF,  "powf(qnan, 0)",   F_QNAN,  F_ZERO,  F_ONE,   ERRNO_KEPT, 0 },
     { PowF,  "powf(1, qnan)",   F_ONE,   F_QNAN,  F_ONE,   ERRNO_KEPT, 0 },
+    { Pow,   "pow(0.5, 1477.3125)", D_HALF, D_Y1477_3125, D_ZERO, ERANGE,     _SW_UNDERFLOW | _SW_INEXACT },
+    { Pow,   "pow(0.5, 1477.375)",  D_HALF, D_Y1477_375,  D_ZERO, ERRNO_KEPT, _SW_INEXACT },
     { Exp,   "exp(qnan)",       D_QNAN,  0,       D_QNAN,  ERRNO_KEPT, 0 },
     { Exp,   "exp(-qnan)",      D_NQNAN, 0,       D_NQNAN, ERRNO_KEPT, 0 },
     { Exp,   "exp(snan)",       D_SNAN,  0,       D_QNAN,  ERRNO_KEPT, 0 },
@@ -150,11 +161,25 @@ static ULONGLONG FromFloat(float Value)
     return Bits;
 }
 
+static double CallExp(ULONGLONG Bits)
+{
+#ifdef _M_IX86
+    /* The operand goes on the stack as bits: copying a double through the x87 stack would raise invalid for a signaling NaN */
+    double (__cdecl *volatile ExpBits)(ULONGLONG) = (double (__cdecl *)(ULONGLONG))(PVOID)pExp;
+    volatile ULONGLONG Operand;
+
+    memcpy((PVOID)&Operand, &Bits, sizeof(Operand));
+    return ExpBits(Operand);
+#else
+    return pExp(ToDouble(Bits));
+#endif
+}
+
 static ULONGLONG Call(const ROW *Row)
 {
     switch (Row->Function)
     {
-        case Exp:   return FromDouble(pExp(ToDouble(Row->X)));
+        case Exp:   return FromDouble(CallExp(Row->X));
         case Exp2:  return FromDouble(pExp2(ToDouble(Row->X)));
         case Pow:   return FromDouble(pPow(ToDouble(Row->X), ToDouble(Row->Y)));
         case ExpF:  return FromFloat(pExpF(ToFloat(Row->X)));
@@ -164,17 +189,48 @@ static ULONGLONG Call(const ROW *Row)
     return 0;
 }
 
+static void ExpectedFor(const ROW *Row, ULONGLONG *Expected, int *Errno, unsigned int *Status)
+{
+    *Expected = Row->Expected;
+    *Errno = Row->Errno;
+    *Status = Row->Status;
+
+#ifdef _M_IX86
+    /* The x86 headers define expf and powf inline over exp and pow: widening a signaling NaN quiets it and raises invalid */
+    if ((Row->Function == ExpF || Row->Function == PowF) && Row->X == F_SNAN)
+    {
+        *Status |= _SW_INVALID;
+        if (Row->Function == PowF && Row->Y == F_ZERO)
+            *Expected = F_ONE;
+    }
+
+    /* A subnormal float result returns through st(0), and loading it there raises the denormal exception */
+    if (Row->Function == Exp2F && (Row->X == F_M140 || Row->X == F_M1405))
+        *Status |= _SW_DENORMAL;
+
+    /* Windows WoW64 raises underflow on both sides of the deep-underflow transition and never sets ERANGE there */
+    if (Row->Function == Pow && Row->X == D_HALF && (Row->Y == D_Y1477_3125 || Row->Y == D_Y1477_375))
+    {
+        *Status |= _SW_UNDERFLOW;
+        *Errno = ERRNO_KEPT;
+    }
+#endif
+
+    *Status &= STATUS_MASK;
+}
+
 START_TEST(exp_pow_status)
 {
     unsigned int Index;
-    unsigned int Status;
-    ULONGLONG Result;
-    int Error;
+    unsigned int Status, ExpectedStatus;
+    ULONGLONG Result, Expected;
+    int Error, ExpectedErrno;
 
     for (Index = 0; Index < ARRAYSIZE(Rows); Index++)
     {
         const ROW *Row = &Rows[Index];
 
+        ExpectedFor(Row, &Expected, &ExpectedErrno, &ExpectedStatus);
         _clearfp();
         errno = ERRNO_KEPT;
         Result = Call(Row);
@@ -182,8 +238,8 @@ START_TEST(exp_pow_status)
         Status = _statusfp() & STATUS_MASK;
         _clearfp();
 
-        ok(Result == Row->Expected, "%s returned %#I64x, expected %#I64x\n", Row->Name, Result, Row->Expected);
-        ok(Error == Row->Errno, "%s set errno to %d, expected %d\n", Row->Name, Error, Row->Errno);
-        ok(Status == Row->Status, "%s raised %#x, expected %#x\n", Row->Name, Status, Row->Status);
+        ok(Result == Expected, "%s returned %#I64x, expected %#I64x\n", Row->Name, Result, Expected);
+        ok(Error == ExpectedErrno, "%s set errno to %d, expected %d\n", Row->Name, Error, ExpectedErrno);
+        ok(Status == ExpectedStatus, "%s raised %#x, expected %#x\n", Row->Name, Status, ExpectedStatus);
     }
 }

@@ -60,6 +60,9 @@ HINSTANCE g_hInst = NULL;
 HMODULE   g_hHookDLL = NULL;
 HICON     g_hTrayIcon = NULL;
 HWND      g_hwndLastActive = NULL;
+HWND      g_hwndLastFocus = NULL;
+HWND      g_hwndIndicator = NULL;
+HWINEVENTHOOK g_hFocusHook = NULL;
 UINT      g_iKL = 0;
 UINT      g_cKLs = 0;
 HKL       g_ahKLs[MAX_KLS] = { NULL };
@@ -110,12 +113,6 @@ UpdateTrayInfo(VOID)
     g_hTrayNotifyWnd = FindWindowEx(g_hTrayWnd, NULL, TEXT("TrayNotifyWnd"), NULL);
 }
 
-typedef struct tagSPECIAL_ID
-{
-    DWORD dwLayoutId;
-    HKL hKL;
-    TCHAR szKLID[CCH_LAYOUT_ID + 1];
-} SPECIAL_ID, *PSPECIAL_ID;
 
 #define MAX_SPECIAL_IDS 256
 
@@ -177,30 +174,7 @@ static VOID LoadSpecialIds(VOID)
 static VOID
 GetKLIDFromHKL(HKL hKL, LPTSTR szKLID, SIZE_T KLIDLength)
 {
-    szKLID[0] = 0;
-
-    if (IS_IME_HKL(hKL))
-    {
-        StringCchPrintf(szKLID, KLIDLength, _T("%08lx"), (DWORD)(DWORD_PTR)hKL);
-        return;
-    }
-
-    if (IS_SPECIAL_HKL(hKL))
-    {
-        INT i;
-        for (i = 0; i < g_cSpecialIds; ++i)
-        {
-            if (g_SpecialIds[i].hKL == hKL)
-            {
-                StringCchCopy(szKLID, KLIDLength, g_SpecialIds[i].szKLID);
-                return;
-            }
-        }
-    }
-    else
-    {
-        StringCchPrintf(szKLID, KLIDLength, _T("%08lx"), LOWORD(hKL));
-    }
+    GetKLIDFromHKLAndIds(hKL, g_SpecialIds, g_cSpecialIds, szKLID, KLIDLength);
 }
 
 static HWND
@@ -216,10 +190,26 @@ GetTargetWindow(HWND hwndFore OPTIONAL)
     return hwndTarget;
 }
 
+static HWND
+GetInputWindow(HWND hwndFore OPTIONAL)
+{
+    HWND hwndTarget = GetTargetWindow(hwndFore);
+    GUITHREADINFO info = { sizeof(info) };
+
+    if (hwndTarget && hwndTarget == g_hwndLastActive && GetAncestor(g_hwndLastFocus, GA_ROOT) == hwndTarget)
+        return g_hwndLastFocus;
+    if (GetGUIThreadInfo(GetWindowThreadProcessId(hwndTarget, NULL), &info) && info.hwndFocus &&
+        GetAncestor(info.hwndFocus, GA_ROOT) == hwndTarget)
+    {
+        return info.hwndFocus;
+    }
+    return hwndTarget;
+}
+
 static HKL GetActiveKL(VOID)
 {
     /* FIXME: Get correct console window's HKL when console window */
-    HWND hwndTarget = GetTargetWindow(NULL);
+    HWND hwndTarget = GetInputWindow(NULL);
     TRACE("hwndTarget: %p\n", hwndTarget);
     DWORD dwTID = GetWindowThreadProcessId(hwndTarget, NULL);
     return GetKeyboardLayout(dwTID);
@@ -514,7 +504,7 @@ GetImeStatus(HWND hwndTarget)
 static HICON
 LoadDefaultPenIcon(PCWSTR szImeFile, HKL hKL)
 {
-    HWND hwndTarget = g_hwndLastActive ? g_hwndLastActive : GetForegroundWindow();
+    HWND hwndTarget = GetInputWindow(g_hwndLastActive);
     DWORD dwImeStatus = GetImeStatus(hwndTarget);
 
     INT nIconID = -1;
@@ -564,7 +554,7 @@ LoadDefaultPenIcon(PCWSTR szImeFile, HKL hKL)
 static DWORD
 GetLastActiveThreadId(VOID)
 {
-    return GetWindowThreadProcessId(GetTargetWindow(g_hwndLastActive), NULL);
+    return GetWindowThreadProcessId(GetInputWindow(g_hwndLastActive), NULL);
 }
 
 static BOOL
@@ -880,8 +870,9 @@ ActivateLayout(HWND hwnd, UINT iKL, HWND hwndTarget OPTIONAL, BOOL bNoActivate)
     if (iKL >= g_cKLs) /* Invalid */
         return;
 
-    GetKLIDFromLayoutNum(iKL, szKLID, _countof(szKLID));
-    LangID = (LANGID)_tcstoul(szKLID, NULL, 16);
+    hKl = g_ahKLs[iKL];
+    GetKLIDFromHKL(hKl, szKLID, _countof(szKLID));
+    LangID = LOWORD(hKl);
 
     /* Switch to the new keyboard layout */
     GetLocaleInfo(LangID, LOCALE_SLANGUAGE, szLangName, _countof(szLangName));
@@ -890,9 +881,7 @@ ActivateLayout(HWND hwnd, UINT iKL, HWND hwndTarget OPTIONAL, BOOL bNoActivate)
     if (hwndTarget && !bNoActivate)
         SetForegroundWindow(hwndTarget);
 
-    hKl = LoadKeyboardLayout(szKLID, KLF_ACTIVATE);
-    if (hKl)
-        ActivateKeyboardLayout(hKl, KLF_SETFORPROCESS);
+    ActivateKeyboardLayout(hKl, KLF_SETFORPROCESS);
 
     /* Post WM_INPUTLANGCHANGEREQUEST */
     if (hwndTarget)
@@ -1009,7 +998,7 @@ UpdateLanguageDisplay(HWND hwnd, HKL hKL)
     LANGID LangID;
 
     GetKLIDFromHKL(hKL, szKLID, _countof(szKLID));
-    LangID = (LANGID)_tcstoul(szKLID, NULL, 16);
+    LangID = LOWORD(hKL);
     GetLocaleInfo(LangID, LOCALE_SLANGUAGE, szLangName, _countof(szLangName));
     UpdateTrayIcon(hwnd, szKLID, szLangName);
     g_iKL = GetLayoutNum(hKL);
@@ -1018,18 +1007,18 @@ UpdateLanguageDisplay(HWND hwnd, HKL hKL)
 }
 
 UINT
-UpdateLanguageDisplayCurrent(HWND hwnd, HWND hwndFore)
+UpdateLanguageDisplayCurrent(HWND hwnd)
 {
     UpdateLayoutList(NULL);
-    DWORD dwThreadID = GetWindowThreadProcessId(GetTargetWindow(hwndFore), NULL);
-    HKL hKL = GetKeyboardLayout(dwThreadID);
+    HKL hKL = GetKeyboardLayout(GetLastActiveThreadId());
     UpdateLanguageDisplay(hwnd, hKL);
     UpdatePenIcon(hwnd, g_iKL);
     return 0;
 }
 
-static BOOL RememberLastActive(HWND hwnd, HWND hwndFore)
+static BOOL RememberLastActive(HWND hwnd, HWND hwndFore, BOOL bFocus)
 {
+    HWND hwndFocus = bFocus ? hwndFore : NULL;
     hwndFore = GetAncestor(hwndFore, GA_ROOT);
 
     if (!IsWindowVisible(hwndFore))
@@ -1042,8 +1031,14 @@ static BOOL RememberLastActive(HWND hwnd, HWND hwndFore)
     }
 
     g_hwndLastActive = hwndFore;
+    g_hwndLastFocus = NULL;
+    g_hwndLastFocus = hwndFocus ? hwndFocus : GetInputWindow(hwndFore);
     return TRUE;
 }
+
+static VOID CALLBACK
+FocusEventProc(HWINEVENTHOOK hHook, DWORD dwEvent, HWND hwndFocus, LONG idObject, LONG idChild,
+               DWORD dwThreadId, DWORD dwTime);
 
 // WM_CREATE
 static INT
@@ -1061,6 +1056,12 @@ KbSwitch_OnCreate(HWND hwnd)
     AddTrayIcon(hwnd);
     UpdatePenIcon(hwnd, g_iKL);
 
+    g_hwndIndicator = hwnd;
+    g_hFocusHook = SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, NULL, FocusEventProc, 0, 0,
+                                   WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    if (!g_hFocusHook)
+        ERR("SetWinEventHook failed\n");
+
     ActivateLayout(hwnd, g_iKL, NULL, TRUE);
     g_uTaskbarRestartMsg = RegisterWindowMessage(TEXT("TaskbarCreated"));
 
@@ -1073,6 +1074,8 @@ KbSwitch_OnDestroy(HWND hwnd)
 {
     KillTimer(hwnd, TIMER_ID_LANG_CHANGED_DELAYED);
     EndTipRefresh(hwnd);
+    if (g_hFocusHook)
+        UnhookWinEvent(g_hFocusHook);
     DeleteHooks();
     DeleteTrayIcon(hwnd);
     DestroyPenIcons();
@@ -1218,7 +1221,7 @@ KbSwitch_OnPenIconMsg(HWND hwnd, UINT uMouseMsg)
 
     // Get target window
     TRACE("g_hwndLastActive: %p\n", g_hwndLastActive);
-    HWND hwndTarget = GetTargetWindow(g_hwndLastActive);
+    HWND hwndTarget = GetInputWindow(g_hwndLastActive);
     TRACE("hwndTarget: %p\n", hwndTarget);
 
     // Get default IME window
@@ -1420,13 +1423,10 @@ KbSwitch_OnLangChanged(HWND hwnd, HWND hwndTarget OPTIONAL, HKL hKL OPTIONAL)
     return 0;
 }
 
-// WM_WINDOW_ACTIVATE (HCBT_ACTIVATE / HCBT_SETFOCUS / HSHELL_WINDOWACTIVATED)
 static LRESULT
-KbSwitch_OnWindowActivate(HWND hwnd, HWND hwndTarget OPTIONAL, LPARAM lParam OPTIONAL)
+FollowInputWindow(HWND hwnd, HWND hwndFore, BOOL bFocus)
 {
-    TRACE("WM_WINDOW_ACTIVATE: hwndTarget:%p, lParam:%p\n", hwndTarget, lParam);
-    HWND hwndFore = hwndTarget ? hwndTarget : GetForegroundWindow();
-    if (RememberLastActive(hwnd, hwndFore))
+    if (RememberLastActive(hwnd, hwndFore, bFocus))
     {
         DWORD dwThreadId = GetLastActiveThreadId();
         if (g_TipInputMode.dwThreadId != dwThreadId)
@@ -1434,9 +1434,25 @@ KbSwitch_OnWindowActivate(HWND hwnd, HWND hwndTarget OPTIONAL, LPARAM lParam OPT
             ClearTipInputMode();
             RequestTipInputMode(hwnd, dwThreadId);
         }
-        return UpdateLanguageDisplayCurrent(hwnd, hwndFore);
+        return UpdateLanguageDisplayCurrent(hwnd);
     }
     return 0;
+}
+
+// WM_WINDOW_ACTIVATE (HCBT_ACTIVATE / HCBT_SETFOCUS / HSHELL_WINDOWACTIVATED)
+static LRESULT
+KbSwitch_OnWindowActivate(HWND hwnd, HWND hwndTarget OPTIONAL, LPARAM lParam OPTIONAL)
+{
+    TRACE("WM_WINDOW_ACTIVATE: hwndTarget:%p, lParam:%p\n", hwndTarget, lParam);
+    return FollowInputWindow(hwnd, hwndTarget ? hwndTarget : GetForegroundWindow(), FALSE);
+}
+
+static VOID CALLBACK
+FocusEventProc(HWINEVENTHOOK hHook, DWORD dwEvent, HWND hwndFocus, LONG idObject, LONG idChild,
+               DWORD dwThreadId, DWORD dwTime)
+{
+    if (hwndFocus && GetAncestor(hwndFocus, GA_ROOT) == GetForegroundWindow())
+        FollowInputWindow(g_hwndIndicator, hwndFocus, TRUE);
 }
 
 static BOOL
@@ -1599,6 +1615,11 @@ WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
         case WM_SETTINGCHANGE:
             KbSwitch_OnSettingChange(hwnd, wParam, lParam);
+            break;
+
+        case WM_SYSCOLORCHANGE:
+        case WM_THEMECHANGED:
+            PostMessage(hwnd, WM_WINDOW_ACTIVATE, 0, 0);
             break;
 
         case WM_COPYDATA:

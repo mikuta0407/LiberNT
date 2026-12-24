@@ -11,7 +11,11 @@ spec2def(crypt32.dll crypt32.spec ADD_IMPORTLIB)
 list(APPEND SOURCE
     base64.c
     cert.c
+    certfind.c
+    certkeyspec.c
+    certname.c
     chain.c
+    cmsenvelope.c
     collectionstore.c
     context.c
     crl.c
@@ -19,12 +23,14 @@ list(APPEND SOURCE
     decode.c
     encode.c
     filestore.c
+    keysign.c
     main.c
     message.c
     msg.c
     object.c
     oid.c
     pfx.c
+    predefstore.c
     proplist.c
     protectdata.c
     provstore.c
@@ -58,7 +64,7 @@ endif()
 
 set_module_type(crypt32 win32dll)
 target_link_libraries(crypt32 wine ${PSEH_LIB} oldnames)
-add_delay_importlibs(crypt32 cryptnet rpcrt4 bcrypt ncrypt)
+add_delay_importlibs(crypt32 cryptnet rpcrt4 bcrypt ncrypt userenv)
 add_importlibs(crypt32 user32 advapi32 msvcrt kernel32 ntdll)
 add_pch(crypt32 precomp.h "${PCH_SKIP_SOURCE}")
 add_cd_file(TARGET crypt32 DESTINATION reactos/system32 FOR all)

@@ -9,6 +9,7 @@
 #include "../ioint.h"
 #include <umpnpmgr/sysguid.h>
 #include <wdmguid.h>
+#include <devpkey.h>
 #define NDEBUG
 #include <debug.h>
 
@@ -511,7 +512,7 @@ PiDriverListAppend(
     {
         Capacity = (List->Capacity == 0) ? 4 : List->Capacity * 2;
 
-        Drivers = ExAllocatePoolZero(PagedPool,
+        Drivers = ExAllocatePoolZero(NonPagedPool,
                                      Capacity * sizeof(PDRIVER_OBJECT),
                                      TAG_IO_DEVNODE);
         if (Drivers == NULL) return STATUS_INSUFFICIENT_RESOURCES;
@@ -986,6 +987,32 @@ PiIsKernelDebuggerDevice(
 }
 
 static
+VOID
+PiSetStackExtensionFlag(
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _In_ ULONG Flag,
+    _In_ BOOLEAN Set)
+{
+    PDEVICE_OBJECT Device;
+    KIRQL OldIrql;
+
+    ASSERT(PhysicalDeviceObject != NULL);
+    ASSERT(Flag == DOE_START_PENDING || Flag == DOE_REMOVE_PENDING);
+
+    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+
+    for (Device = PhysicalDeviceObject; Device != NULL; Device = Device->AttachedDevice)
+    {
+        if (Set)
+            IoGetDevObjExtension(Device)->ExtensionFlags |= Flag;
+        else
+            IoGetDevObjExtension(Device)->ExtensionFlags &= ~Flag;
+    }
+
+    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+}
+
+static
 NTSTATUS
 PiAttachDeviceDrivers(
     _In_ PDEVICE_NODE DeviceNode,
@@ -994,6 +1021,7 @@ PiAttachDeviceDrivers(
 {
     PDRIVER_ADD_DEVICE AddDevice;
     PI_DRIVER_LIST List;
+    PVOID Previous;
     NTSTATUS AddStatus;
     NTSTATUS Status;
     ULONG ConfigFlags;
@@ -1064,6 +1092,12 @@ PiAttachDeviceDrivers(
     /* A bus filter may already hold a PDO filter here; a failed stack of the device's own drivers was removed */
     ASSERT(!NT_SUCCESS(Status) || !PiStackHoldsListedDriver(DeviceNode->PhysicalDeviceObject, &List));
 
+    /* What attaches from here on takes the flag over from the device below it */
+    if (NT_SUCCESS(Status) && !*NullDriver && !(DeviceNode->Flags & DNF_HAS_PROBLEM))
+        PiSetStackExtensionFlag(DeviceNode->PhysicalDeviceObject, DOE_START_PENDING, TRUE);
+
+    Previous = InterlockedExchangePointer((PVOID *)&IopDeviceNodeAddingDrivers, DeviceNode);
+    ASSERT(Previous == NULL);
     for (Index = 0; NT_SUCCESS(Status) && Index < List.Count; Index++)
     {
         AddDevice = IoGetDrvObjExtension(List.Drivers[Index])->AddDevice;
@@ -1076,6 +1110,8 @@ PiAttachDeviceDrivers(
             Status = AddStatus;
         }
     }
+    Previous = InterlockedExchangePointer((PVOID *)&IopDeviceNodeAddingDrivers, NULL);
+    ASSERT(Previous == DeviceNode);
 
     PiDriverListFree(&List);
 
@@ -1249,6 +1285,9 @@ PiDevNodeAddDrivers(
 
     PAGED_CODE();
 
+    if (PipDeviceAwaitsProviders(DeviceNode->PhysicalDeviceObject, PNP_DEPENDENCY_TYPE_INITIALIZATION))
+        return;
+
     if (!(DeviceNode->Flags & DNF_IDS_QUERIED))
     {
         Status = PiQueryAndSaveIds(DeviceNode, &InstanceKey);
@@ -1286,7 +1325,7 @@ PiDevNodeAddDrivers(
      * A driver that asked to go on initializing is called back once the whole
      * stack has loaded and seen the device, not before.
      */
-    if (IopSystemDriversInitialized) IopReinitializeDrivers();
+    IopReinitializeLoadedDrivers();
 
     if (NT_SUCCESS(Status) && !(DeviceNode->Flags & DNF_HAS_PROBLEM))
     {
@@ -1308,6 +1347,8 @@ PiDevNodeAddDrivers(
         PiRemoveFailedStack(DeviceNode);
         return;
     }
+
+    PiSetStackExtensionFlag(DeviceNode->PhysicalDeviceObject, DOE_START_PENDING, FALSE);
 
     /* Only a null driver keeps the state machine from looking at the device again */
     PiClearDevNodeFlag(DeviceNode, DNF_NO_SERVICE);
@@ -1337,7 +1378,7 @@ PiReleaseDeviceResources(
         DeviceNode->ResourceListTranslated = NULL;
     }
 
-    IopUpdateResourceMapForPnPDevice(DeviceNode);
+    IopUpdateControlKeyWithResources(DeviceNode);
 }
 
 /* The drivers attached above a PDO, held across the remove request that may leave them without a device */
@@ -1363,7 +1404,7 @@ PiReferenceStackDrivers(
 
     if (Size == 0) return NULL;
 
-    Drivers = ExAllocatePoolWithTag(PagedPool, Size * sizeof(*Drivers), TAG_IO);
+    Drivers = ExAllocatePoolWithTag(NonPagedPool, Size * sizeof(*Drivers), TAG_IO);
     if (Drivers == NULL) return NULL;
 
     KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
@@ -1420,6 +1461,7 @@ PiRemoveFailedStack(
     StackLocation.MajorFunction = IRP_MJ_PNP;
     StackLocation.MinorFunction = IRP_MN_REMOVE_DEVICE;
     IopSynchronousCall(DeviceNode->PhysicalDeviceObject, &StackLocation, NULL);
+    PiSetStackExtensionFlag(DeviceNode->PhysicalDeviceObject, DOE_START_PENDING, FALSE);
 
     IopDisableDeviceInterfaces(DeviceNode);
     PiReleaseDeviceResources(DeviceNode);
@@ -1437,27 +1479,116 @@ PiRemoveFailedStack(
 }
 
 static
-VOID
-PiProcessStartDevice(
+BOOLEAN
+PiAsyncStartAllowed(
     _In_ PDEVICE_NODE DeviceNode)
 {
+    if (!(ReadULongAcquire(&PnpAsyncOptions) & PNP_ASYNC_START)) return FALSE;
+    if (InitSafeBootMode != 0) return FALSE;
+    if (DeviceNode->Flags & DNF_ASYNC_START_NOT_SUPPORTED) return FALSE;
+    return !(DeviceNode->PhysicalDeviceObject->Flags & DO_POWER_INRUSH);
+}
+
+static
+BOOLEAN
+PiAsyncEnumerationAllowed(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    if (!(ReadULongAcquire(&PnpAsyncOptions) & PNP_ASYNC_ENUMERATION)) return FALSE;
+    if (InitSafeBootMode != 0) return FALSE;
+    return !(DeviceNode->Flags & DNF_ASYNC_ENUMERATION_NOT_SUPPORTED);
+}
+
+static
+VOID
+PiRestartInPlace(
+    _In_ PDEVICE_NODE DeviceNode);
+
+static
+VOID
+PiProcessQueryDeviceState(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    PNP_DEVICE_STATE DeviceState = 0;
+
+    PAGED_CODE();
+    ASSERT(DeviceNode->State == DeviceNodeStarted);
+
+    if (!NT_SUCCESS(PiIrpQueryPnPDeviceState(DeviceNode, &DeviceState))) return;
+
+    if (DeviceState & PNP_DEVICE_DONT_DISPLAY_IN_UI)
+    {
+        IopDeviceNodeSetUserFlag(DeviceNode,
+                                 DNUF_DONT_SHOW_IN_UI);
+    }
+
+    if (DeviceState & PNP_DEVICE_NOT_DISABLEABLE)
+    {
+        IopDeviceNodeSetUserFlag(DeviceNode,
+                                 DNUF_NOT_DISABLEABLE);
+    }
+
+    if ((DeviceState & PNP_DEVICE_REMOVED) ||
+        ((DeviceState & PNP_DEVICE_FAILED) && DeviceNode->State == DeviceNodeStarted))
+    {
+        if (DeviceState & PNP_DEVICE_FAILED)
+        {
+            PiSetDevNodeProblem(DeviceNode, CM_PROB_FAILED_POST_START);
+        }
+
+        /* Both are surprise removals (IRP_MN_SURPRISE_REMOVAL documentation) */
+        PiSetDevNodeState(DeviceNode,
+                          DeviceNodeAwaitingQueuedDeletion);
+        PiDevNodeStateMachine(DeviceNode);
+    }
+    else if ((DeviceState & PNP_DEVICE_RESOURCE_REQUIREMENTS_CHANGED) &&
+             DeviceNode->State == DeviceNodeStarted)
+    {
+        PiRestartInPlace(DeviceNode);
+    }
+}
+
+/* DEVPKEY_Device_SafeRemovalRequired: a started device that is removable or has a removable ancestor and is not surprise-removal-OK */
+static
+VOID
+PiQueryStartedCapabilities(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    DEVICE_CAPABILITIES Capabilities;
+    DEVPROP_BOOLEAN Required;
+    HANDLE InstanceKey;
+    BOOLEAN Removable;
     NTSTATUS Status;
 
     PAGED_CODE();
+    ASSERT(DeviceNode->State == DeviceNodeStarted);
+    ASSERT(DeviceNode->PhysicalDeviceObject != NULL);
 
-    Status = IopAssignDeviceResources(DeviceNode);
-    if (!NT_SUCCESS(Status))
-    {
-        PiSetDevNodeProblem(DeviceNode, CM_PROB_NORMAL_CONFLICT);
-        PiRemoveFailedStack(DeviceNode);
-        return;
-    }
+    Status = IopQueryDeviceCapabilities(DeviceNode, &Capabilities);
+    if (!NT_SUCCESS(Status)) return;
 
-    PiSetDevNodeState(DeviceNode, DeviceNodeResourcesAssigned);
+    Status = PnpDeviceObjectToDeviceInstance(DeviceNode->PhysicalDeviceObject, &InstanceKey, KEY_ALL_ACCESS);
+    if (!NT_SUCCESS(Status)) return;
 
-    PiSetDevNodeState(DeviceNode, DeviceNodeStartPending);
+    PiSaveCapabilities(InstanceKey, &Capabilities);
 
-    Status = PiIrpStartDevice(DeviceNode);
+    Removable = (DeviceNode->HardwareRemovalPolicy != RemovalPolicyExpectNoRemoval);
+    ASSERT(!Capabilities.Removable || Removable);
+    /* TODO: DEVPKEY_Device_SafeRemovalRequiredOverride */
+    Required = (Removable && !Capabilities.SurpriseRemovalOK) ? DEVPROP_TRUE : DEVPROP_FALSE;
+
+    PiSetInstanceProperty(InstanceKey, &DEVPKEY_Device_SafeRemovalRequired, DEVPROP_TYPE_BOOLEAN, sizeof(Required), &Required);
+    ZwClose(InstanceKey);
+}
+
+static
+VOID
+PiCompleteStartDevice(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ NTSTATUS Status)
+{
+    PAGED_CODE();
+    ASSERT(DeviceNode->State == DeviceNodeStartPending);
 
     PiSetDevNodeState(DeviceNode, DeviceNodeStartCompletion);
 
@@ -1475,14 +1606,23 @@ PiProcessStartDevice(
 
     PiSetDevNodeState(DeviceNode, DeviceNodeStartPostWork);
 
+    ASSERT(IoGetDevObjExtension(DeviceNode->PhysicalDeviceObject)->ExtensionFlags & DOE_START_PENDING);
+    PiSetStackExtensionFlag(DeviceNode->PhysicalDeviceObject, DOE_START_PENDING, FALSE);
+
     IopUpdateResourceMapForPnPDevice(DeviceNode);
 
     IopDoDeferredSetInterfaceState(DeviceNode);
 
-    /* The PnP manager asks a device for its state right after starting it (PNP_DEVICE_STATE documentation) */
-    PiQueueDeviceAction(DeviceNode->PhysicalDeviceObject, PiActionQueryState, NULL, NULL);
+    /* The PnP manager asks for the capabilities again once the drivers started the device (IRP_MN_QUERY_CAPABILITIES documentation) */
+    PiQueryStartedCapabilities(DeviceNode);
+
+    /* The PnP manager asks a device for its state right after starting it, before it asks for its children (PNP_DEVICE_STATE documentation) */
+    PiProcessQueryDeviceState(DeviceNode);
+    if (DeviceNode->State != DeviceNodeStarted) return;
 
     PopFxNotifyDeviceStarted(DeviceNode->PhysicalDeviceObject);
+
+    PipProviderStarted(DeviceNode->PhysicalDeviceObject);
 
     InbvIndicateProgress();
 
@@ -1491,6 +1631,82 @@ PiProcessStartDevice(
 
     IopQueueDeviceInstallEvent(&GUID_DEVICE_ARRIVAL,
                                &DeviceNode->InstancePath);
+}
+
+/* A start the stack holds pending is finished once it completes; the walk goes on with the other devices */
+static
+VOID
+PiProcessStartDevice(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ BOOLEAN Walk)
+{
+    IO_STATUS_BLOCK IoStatus;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    ASSERT(DeviceNode->State == DeviceNodeDriversAdded);
+
+    /* A device starts after the devices it declared it depends on; their start brings it back here */
+    if (PipDeviceAwaitsProviders(DeviceNode->PhysicalDeviceObject, PNP_DEPENDENCY_TYPE_START))
+        return;
+
+    Status = IopAssignDeviceResources(DeviceNode);
+    if (!NT_SUCCESS(Status))
+    {
+        PiSetDevNodeProblem(DeviceNode, CM_PROB_NORMAL_CONFLICT);
+        IopDeviceNodeSetUserFlag(DeviceNode, DNUF_NEED_RESTART);
+        PiRemoveFailedStack(DeviceNode);
+        return;
+    }
+
+    PiSetDevNodeState(DeviceNode, DeviceNodeResourcesAssigned);
+
+    PiSetDevNodeState(DeviceNode, DeviceNodeStartPending);
+
+    if (!PiAsyncStartAllowed(DeviceNode))
+    {
+        PiCompleteStartDevice(DeviceNode, PiIrpStartDevice(DeviceNode));
+        return;
+    }
+
+    if (PiDispatchDeviceRequest(DeviceNode, IRP_MN_START_DEVICE, Walk, &IoStatus))
+        PiCompleteStartDevice(DeviceNode, IoStatus.Status);
+}
+
+static
+VOID
+PiCompleteEnumeration(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ PIO_STATUS_BLOCK IoStatus);
+
+/* Every request dispatched while an action ran is finished before the action completes */
+static
+VOID
+PiProcessCompletedRequests(VOID)
+{
+    IO_STATUS_BLOCK IoStatus;
+    PDEVICE_NODE DeviceNode;
+    UCHAR MinorFunction;
+    BOOLEAN Walk;
+
+    PAGED_CODE();
+
+    while (PiHasDispatchedRequests())
+    {
+        DeviceNode = PiWaitForCompletedRequest(&MinorFunction, &IoStatus, &Walk);
+
+        if (MinorFunction == IRP_MN_START_DEVICE)
+        {
+            PiCompleteStartDevice(DeviceNode, IoStatus.Status);
+        }
+        else
+        {
+            ASSERT(MinorFunction == IRP_MN_QUERY_DEVICE_RELATIONS);
+            PiCompleteEnumeration(DeviceNode, &IoStatus);
+        }
+
+        if (Walk) PiDevNodeStateMachine(DeviceNode);
+    }
 }
 
 static
@@ -1647,7 +1863,10 @@ PiProcessNewChildren(
                  (ChildNode->Flags & DNF_UNINSTALLED)))
             {
                 if (ChildNode->Flags & DNF_UNINSTALLED)
+                {
                     PiClearDevNodeProblem(ChildNode);
+                    IopDeviceNodeClearUserFlag(ChildNode, DNUF_NEED_RESTART);
+                }
 
                 PiClearDevNodeFlag(ChildNode, DNF_IDS_QUERIED | DNF_UNINSTALLED);
                 PiSetDevNodeState(ChildNode, DeviceNodeUninitialized);
@@ -1711,20 +1930,18 @@ PiSaveReportedHardwareIds(
 
 static
 VOID
-PiProcessEnumeration(
-    _In_ PDEVICE_NODE DeviceNode)
+PiCompleteEnumeration(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ PIO_STATUS_BLOCK IoStatus)
 {
-    NTSTATUS Status;
+    NTSTATUS Status = IoStatus->Status;
 
     PAGED_CODE();
+    ASSERT(DeviceNode->State == DeviceNodeEnumeratePending);
+    ASSERT(DeviceNode->OverUsed1.PendingDeviceRelations == NULL);
 
-    PiSetDevNodeState(DeviceNode, DeviceNodeEnumeratePending);
-
-    if (DeviceNode->Flags & DNF_MADEUP) PiSaveReportedHardwareIds(DeviceNode);
-
-    /* A bus invalidating its relations while they are being processed is asked again */
-    PiClearDevNodeFlag(DeviceNode, DNF_REENUMERATE);
-    Status = PiIrpQueryDeviceRelations(DeviceNode, BusRelations);
+    if (NT_SUCCESS(Status))
+        DeviceNode->OverUsed1.PendingDeviceRelations = (PDEVICE_RELATIONS)IoStatus->Information;
     Status = PnpSwDeviceAddChildren(DeviceNode, Status);
 
     PiSetDevNodeState(DeviceNode, DeviceNodeEnumerateCompletion);
@@ -1734,6 +1951,37 @@ PiProcessEnumeration(
     PiSetDevNodeState(DeviceNode, DeviceNodeStarted);
 }
 
+/* Relations the bus holds pending are processed once it completes them; the walk goes on with the other devices */
+static
+VOID
+PiProcessEnumeration(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ BOOLEAN Walk)
+{
+    IO_STATUS_BLOCK IoStatus;
+
+    PAGED_CODE();
+
+    PiSetDevNodeState(DeviceNode, DeviceNodeEnumeratePending);
+
+    if (DeviceNode->Flags & DNF_MADEUP) PiSaveReportedHardwareIds(DeviceNode);
+
+    /* A bus invalidating its relations while they are being processed is asked again */
+    PiClearDevNodeFlag(DeviceNode, DNF_REENUMERATE);
+
+    if (!PiAsyncEnumerationAllowed(DeviceNode))
+    {
+        IoStatus.Status = PiIrpQueryDeviceRelations(DeviceNode, BusRelations);
+        IoStatus.Information = (ULONG_PTR)DeviceNode->OverUsed1.PendingDeviceRelations;
+        DeviceNode->OverUsed1.PendingDeviceRelations = NULL;
+        PiCompleteEnumeration(DeviceNode, &IoStatus);
+        return;
+    }
+
+    if (PiDispatchDeviceRequest(DeviceNode, IRP_MN_QUERY_DEVICE_RELATIONS, Walk, &IoStatus))
+        PiCompleteEnumeration(DeviceNode, &IoStatus);
+}
+
 /* A surprise-removed stack takes no new opens until its remove request (IRP_MN_SURPRISE_REMOVAL documentation) */
 static
 VOID
@@ -1741,20 +1989,7 @@ PiSetStackRemovePending(
     _In_ PDEVICE_OBJECT PhysicalDeviceObject,
     _In_ BOOLEAN Pending)
 {
-    PDEVICE_OBJECT Device;
-    KIRQL OldIrql;
-
-    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
-
-    for (Device = PhysicalDeviceObject; Device != NULL; Device = Device->AttachedDevice)
-    {
-        if (Pending)
-            IoGetDevObjExtension(Device)->ExtensionFlags |= DOE_REMOVE_PENDING;
-        else
-            IoGetDevObjExtension(Device)->ExtensionFlags &= ~DOE_REMOVE_PENDING;
-    }
-
-    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+    PiSetStackExtensionFlag(PhysicalDeviceObject, DOE_REMOVE_PENDING, Pending);
 }
 
 BOOLEAN
@@ -1832,6 +2067,7 @@ PiSendRemoval(
     else
     {
         PiSetStackRemovePending(DeviceNode->PhysicalDeviceObject, FALSE);
+        PiSetStackExtensionFlag(DeviceNode->PhysicalDeviceObject, DOE_START_PENDING, FALSE);
         PiSetDevNodeState(DeviceNode, DeviceNodeRemoved);
     }
 
@@ -1965,6 +2201,8 @@ PiProcessRemoval(
         Child = Next;
     }
     ASSERT(DeviceNode->State != DeviceNodeDeleted);
+    ASSERT(DeviceNode->State != DeviceNodeStartPending);
+    ASSERT(DeviceNode->State != DeviceNodeEnumeratePending);
 
     Gone = ParentRemoved || (DeviceNode->Flags & DNF_DEVICE_GONE);
     WasRemoved = (DeviceNode->State == DeviceNodeRemoved);
@@ -2045,15 +2283,19 @@ PiDevNodeStateMachine(
             case DeviceNodeDriversAdded:
                 if (Node->Flags & DNF_HAS_PROBLEM) break;
 
-                PiProcessStartDevice(Node);
+                PiProcessStartDevice(Node, TRUE);
                 Progress = (Node->State == DeviceNodeStarted);
+                break;
+
+            case DeviceNodeStartPending:
+            case DeviceNodeEnumeratePending:
                 break;
 
             case DeviceNodeStarted:
                 if (Node->Flags & DNF_REENUMERATE)
                 {
-                    PiProcessEnumeration(Node);
-                    Progress = TRUE;
+                    PiProcessEnumeration(Node, TRUE);
+                    Progress = (Node->State == DeviceNodeStarted);
                 }
                 break;
 
@@ -2074,7 +2316,9 @@ PiDevNodeStateMachine(
         if (Progress) continue;
 
         /* Children whose subtrees were walked in parallel are done; the walk goes on with the next sibling */
-        if (Node->Child != NULL && !(PnpEnableParallelEnum && PiProcessChildrenParallel(Node)))
+        if (Node->Child != NULL && Node->State != DeviceNodeStartPending &&
+            Node->State != DeviceNodeEnumeratePending &&
+            !(PnpEnableParallelEnum && PiProcessChildrenParallel(Node)))
         {
             Node = Node->Child;
             continue;
@@ -2095,6 +2339,10 @@ PiDevNodeStateMachine(
 }
 
 /* DEVICE ACTIONS *************************************************************/
+
+/* The boot has one of these and cannot go without it, so it needs no pool */
+static IOP_DEVICE_ACTION_REQUEST PiSystemStartRequest;
+static KEVENT PnpSystemDeviceEnumerationComplete;
 
 static
 VOID
@@ -2135,7 +2383,7 @@ PiRunDeviceAction(
             case PiActionStartDevice:
                 if (DeviceNode->State == DeviceNodeDriversAdded)
                 {
-                    PiProcessStartDevice(DeviceNode);
+                    PiProcessStartDevice(DeviceNode, FALSE);
                 }
                 break;
 
@@ -2152,48 +2400,11 @@ PiRunDeviceAction(
                 break;
 
             case PiActionQueryState:
-            {
-                PNP_DEVICE_STATE DeviceState = 0;
-
                 /* Only a started device is asked for its state (IRP_MN_QUERY_PNP_DEVICE_STATE documentation) */
                 if (DeviceNode->State != DeviceNodeStarted) break;
 
-                Status = PiIrpQueryPnPDeviceState(DeviceNode, &DeviceState);
-                if (!NT_SUCCESS(Status)) break;
-
-                if (DeviceState & PNP_DEVICE_DONT_DISPLAY_IN_UI)
-                {
-                    IopDeviceNodeSetUserFlag(DeviceNode,
-                                             DNUF_DONT_SHOW_IN_UI);
-                }
-
-                if (DeviceState & PNP_DEVICE_NOT_DISABLEABLE)
-                {
-                    IopDeviceNodeSetUserFlag(DeviceNode,
-                                             DNUF_NOT_DISABLEABLE);
-                }
-
-                if ((DeviceState & PNP_DEVICE_REMOVED) ||
-                    ((DeviceState & PNP_DEVICE_FAILED) && DeviceNode->State == DeviceNodeStarted))
-                {
-                    if (DeviceState & PNP_DEVICE_FAILED)
-                    {
-                        PiSetDevNodeProblem(DeviceNode, CM_PROB_FAILED_POST_START);
-                    }
-
-                    /* Both are surprise removals (IRP_MN_SURPRISE_REMOVAL documentation) */
-                    PiSetDevNodeState(DeviceNode,
-                                      DeviceNodeAwaitingQueuedDeletion);
-                    PiDevNodeStateMachine(DeviceNode);
-                }
-                else if ((DeviceState & PNP_DEVICE_RESOURCE_REQUIREMENTS_CHANGED) &&
-                         DeviceNode->State == DeviceNodeStarted)
-                {
-                    PiRestartInPlace(DeviceNode);
-                }
-
+                PiProcessQueryDeviceState(DeviceNode);
                 break;
-            }
 
             case PiActionQueryRemoveDevice:
                 /* A stack that is removed already is asked nothing more */
@@ -2239,11 +2450,21 @@ PiRunDeviceAction(
                 Status = PiEjectDevice(DeviceNode);
                 break;
 
+            case PiActionStartSystemDevices:
+                PiDevNodeStateMachine(DeviceNode);
+                PiProcessCompletedRequests();
+                IopCompleteSystemStart();
+                KeSetEvent(&PnpSystemDeviceEnumerationComplete, IO_NO_INCREMENT, FALSE);
+                break;
+
             default:
                 Status = STATUS_INVALID_PARAMETER;
                 break;
         }
     }
+
+    PiProcessCompletedRequests();
+    ASSERT(!PiHasDispatchedRequests());
 
     if (Request->CompletionStatus != NULL)
     {
@@ -2256,7 +2477,7 @@ PiRunDeviceAction(
     }
 
     ObDereferenceObject(Request->DeviceObject);
-    ExFreePoolWithTag(Request, TAG_PNP_DEVACTION);
+    if (Request != &PiSystemStartRequest) ExFreePoolWithTag(Request, TAG_PNP_DEVACTION);
 }
 
 static
@@ -2296,6 +2517,66 @@ PiDeviceActionWorker(
     }
 }
 
+static
+VOID
+PiInsertDeviceAction(
+    _Inout_ PIOP_DEVICE_ACTION_REQUEST Request)
+{
+    BOOLEAN Queue = FALSE;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&IopDeviceActionLock, &OldIrql);
+
+    InsertTailList(&IopDeviceActionRequestList, &Request->ListEntry);
+
+    if (!IopDeviceActionInProgress)
+    {
+        IopDeviceActionInProgress = TRUE;
+        Queue = TRUE;
+    }
+
+    KeReleaseSpinLock(&IopDeviceActionLock, OldIrql);
+
+    if (!Queue) return;
+
+    ExInitializeWorkItem(&IopDeviceActionWorkItem,
+                         PiDeviceActionWorker,
+                         NULL);
+    ExQueueWorkItem(&IopDeviceActionWorkItem, DelayedWorkQueue);
+}
+
+/* The devices start beside the boot; what has to follow their start is part of the same action */
+VOID
+PiQueueSystemStart(VOID)
+{
+    PAGED_CODE();
+    ASSERT(PiSystemStartRequest.DeviceObject == NULL);
+
+    KeInitializeEvent(&PnpSystemDeviceEnumerationComplete, NotificationEvent, FALSE);
+    PiSystemStartRequest.DeviceObject = IopRootDeviceNode->PhysicalDeviceObject;
+    PiSystemStartRequest.Action = PiActionStartSystemDevices;
+    ObReferenceObject(PiSystemStartRequest.DeviceObject);
+
+    PiInsertDeviceAction(&PiSystemStartRequest);
+}
+
+/* The programs that run before the first session need the disks and the boot volume left alone by the device start */
+NTSTATUS
+NTAPI
+NtSerializeBoot(VOID)
+{
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+
+    PAGED_CODE();
+
+    if (PreviousMode != KernelMode && !SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode))
+        return STATUS_PRIVILEGE_NOT_HELD;
+    if (!PnPBootDriversInitialized || PiSystemStartRequest.DeviceObject == NULL)
+        return STATUS_UNSUCCESSFUL;
+
+    return KeWaitForSingleObject(&PnpSystemDeviceEnumerationComplete, Executive, KernelMode, FALSE, NULL);
+}
+
 VOID
 PiQueueDeviceAction(
     _In_ PDEVICE_OBJECT DeviceObject,
@@ -2320,8 +2601,6 @@ PiQueueDeviceActionEx(
     _Out_opt_ PPI_QUERY_REMOVE_DATA RemoveData)
 {
     PIOP_DEVICE_ACTION_REQUEST Request;
-    BOOLEAN Queue = FALSE;
-    KIRQL OldIrql;
 
     Request = ExAllocatePoolZero(NonPagedPool,
                                  sizeof(IOP_DEVICE_ACTION_REQUEST),
@@ -2349,24 +2628,7 @@ PiQueueDeviceActionEx(
     Request->CompletionStatus = CompletionStatus;
     Request->RemoveData = RemoveData;
 
-    KeAcquireSpinLock(&IopDeviceActionLock, &OldIrql);
-
-    InsertTailList(&IopDeviceActionRequestList, &Request->ListEntry);
-
-    if (!IopDeviceActionInProgress)
-    {
-        IopDeviceActionInProgress = TRUE;
-        Queue = TRUE;
-    }
-
-    KeReleaseSpinLock(&IopDeviceActionLock, OldIrql);
-
-    if (!Queue) return;
-
-    ExInitializeWorkItem(&IopDeviceActionWorkItem,
-                         PiDeviceActionWorker,
-                         NULL);
-    ExQueueWorkItem(&IopDeviceActionWorkItem, DelayedWorkQueue);
+    PiInsertDeviceAction(Request);
 }
 
 NTSTATUS
