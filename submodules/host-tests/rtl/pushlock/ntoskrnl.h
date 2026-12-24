@@ -37,6 +37,7 @@ typedef LONG NTSTATUS;
 #define _In_opt_
 #define _In_reads_bytes_(x)
 #define __ALIGNED(x) __attribute__((aligned(x)))
+#define max(a, b) (((a) > (b)) ? (a) : (b))
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
 
 #define STATUS_SUCCESS ((NTSTATUS)0x00000000)
@@ -119,6 +120,20 @@ static inline KIRQL KeGetCurrentIrql(void)
     return 0;
 }
 
+static inline BOOLEAN KeDisableInterrupts(void)
+{
+    return TRUE;
+}
+
+static inline void KeRestoreInterrupts(BOOLEAN Enabled)
+{
+    (void)Enabled;
+}
+
+#define EX_PUSH_LOCK_SPIN_MICROSECONDS 12
+
+LARGE_INTEGER KeQueryPerformanceCounter(PLARGE_INTEGER Frequency);
+
 static inline void HostWaitableInit(HOST_WAITABLE *Waitable)
 {
     pthread_mutex_init(&Waitable->Mutex, NULL);
@@ -197,11 +212,18 @@ static inline LONG ReadNoFence(LONG const volatile *Source)
     return __atomic_load_n(Source, __ATOMIC_RELAXED);
 }
 
+extern void (*HostYieldHook)(void);
+
+static inline void YieldProcessor(void)
+{
 #if defined(__aarch64__)
-#define YieldProcessor() __asm__ __volatile__("yield")
+    __asm__ __volatile__("yield");
 #else
-#define YieldProcessor() __asm__ __volatile__("pause")
+    __asm__ __volatile__("pause");
 #endif
+    if (HostYieldHook != NULL)
+        HostYieldHook();
+}
 
 #define ExpChangePushlock(x, y, z) InterlockedCompareExchangePointer((PVOID *)(x), (PVOID)(y), (PVOID)(z))
 

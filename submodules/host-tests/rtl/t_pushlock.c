@@ -18,7 +18,11 @@ unsigned long PushLockAsserts;
 unsigned long GateWaits;
 ULONG KeNumberProcessors;
 extern ULONG ExPushLockSpinCount;
+void (*HostYieldHook)(void);
 static unsigned long Checks, Failures;
+static LARGE_INTEGER Counter;
+static ULONG Yields, ReleaseAt, YieldTime;
+static EX_PUSH_LOCK Held;
 
 #define CHECK(c) do { __atomic_fetch_add(&Checks, 1, __ATOMIC_RELAXED); if (!(c)) { __atomic_fetch_add(&Failures, 1, __ATOMIC_RELAXED); fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)
 
@@ -47,11 +51,25 @@ static void Signal(HOST_WAITABLE *Waitable)
     pthread_mutex_unlock(&Waitable->Mutex);
 }
 
+LARGE_INTEGER KeQueryPerformanceCounter(PLARGE_INTEGER Frequency)
+{
+    LARGE_INTEGER Value;
+
+    if (Frequency != NULL)
+        Frequency->QuadPart = 1000000000;
+    if (YieldTime != 0)
+        return Counter;
+    Value.QuadPart = (int64_t)NowNs();
+    return Value;
+}
+
 void KeWaitForGate(PKGATE Gate, int WaitReason, int WaitMode)
 {
     (void)WaitReason;
     (void)WaitMode;
     __atomic_fetch_add(&GateWaits, 1, __ATOMIC_RELAXED);
+    if (HostYieldHook != NULL)
+        ExfReleasePushLock(&Held);
     WaitSignaled(Gate);
 }
 
@@ -271,6 +289,74 @@ static void TestSpinSeesRelease(void)
     printf("  spinning waiter took the released lock after %.3f ms\n", Latency / 1e6);
 }
 
+static void PassTime(void)
+{
+    Counter.QuadPart += YieldTime;
+}
+
+static void TestSpinCount(void)
+{
+    static const ULONG Times[] = { 1, 3, 40, 1000, 100000 };
+    ULONG Index, Expected;
+
+    HostYieldHook = PassTime;
+    for (Index = 0; Index < sizeof(Times) / sizeof(Times[0]); Index++)
+    {
+        YieldTime = Times[Index];
+        Expected = EX_PUSH_LOCK_SPIN_MICROSECONDS * 1000 / YieldTime;
+        ExpInitializePushLocks();
+        CHECK(ExPushLockSpinCount == (Expected != 0 ? Expected : 1));
+    }
+    HostYieldHook = NULL;
+    YieldTime = 0;
+}
+
+static void ReleaseHeld(void)
+{
+    if (++Yields == ReleaseAt)
+        ExfReleasePushLock(&Held);
+}
+
+static void TestSpinTransition(int OwnerShared, int WaiterShared, ULONG Release, unsigned long Waits)
+{
+    unsigned long Before = GateWaits;
+
+    Held.Value = 0;
+    if (OwnerShared)
+        ExfAcquirePushLockShared(&Held);
+    else
+        ExfAcquirePushLockExclusive(&Held);
+    Yields = 0;
+    ReleaseAt = Release;
+    HostYieldHook = ReleaseHeld;
+    if (WaiterShared)
+        ExfAcquirePushLockShared(&Held);
+    else
+        ExfAcquirePushLockExclusive(&Held);
+    HostYieldHook = NULL;
+    CHECK(GateWaits - Before == Waits);
+    CHECK(Yields == (Waits != 0 ? ExPushLockSpinCount : Release));
+    CHECK(Held.Locked);
+    CHECK((Held.Shared != 0) == WaiterShared);
+    ExfReleasePushLock(&Held);
+    CHECK(Held.Value == 0);
+}
+
+static void TestSpinTransitions(void)
+{
+    static const int Cases[][2] = { { 0, 0 }, { 0, 1 }, { 1, 0 } };
+    ULONG SpinCount = ExPushLockSpinCount, Index;
+
+    ExPushLockSpinCount = 50;
+    for (Index = 0; Index < 3; Index++)
+    {
+        TestSpinTransition(Cases[Index][0], Cases[Index][1], 1, 0);
+        TestSpinTransition(Cases[Index][0], Cases[Index][1], 50, 0);
+        TestSpinTransition(Cases[Index][0], Cases[Index][1], 0, 1);
+    }
+    ExPushLockSpinCount = SpinCount;
+}
+
 int main(int argc, char **argv)
 {
     static const int Exclusive4[] = { RoleExclusive, RoleExclusive, RoleExclusive, RoleExclusive };
@@ -283,10 +369,13 @@ int main(int argc, char **argv)
     double Seconds = argc > 1 ? atof(argv[1]) : 0.3;
 
     KeNumberProcessors = (ULONG)sysconf(_SC_NPROCESSORS_ONLN);
+    TestSpinCount();
     ExpInitializePushLocks();
 
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("push lock host test (%u CPUs, spin %u, %.2f s per mix)\n", KeNumberProcessors, ExPushLockSpinCount, Seconds);
+    if (KeNumberProcessors > 1)
+        TestSpinTransitions();
     TestSpinSeesRelease();
     RunMix("4 exclusive", Exclusive4, 4, Seconds);
     RunMix("4 shared", Shared4, 4, Seconds);
