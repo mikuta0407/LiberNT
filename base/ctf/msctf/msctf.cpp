@@ -564,6 +564,34 @@ HRESULT add_active_textservice(TF_LANGUAGEPROFILE *lp)
 }
 
 EXTERN_C
+BOOL switch_active_profile(const TF_LANGUAGEPROFILE *lp)
+{
+    AtsEntry *ats;
+    struct list *list = current_textservices(NULL);
+
+    if (!list)
+        return FALSE;
+
+    LIST_FOR_EACH_ENTRY(ats, list, AtsEntry, entry)
+    {
+        if (lp->clsid == ats->ats->LanguageProfile.clsid)
+        {
+            TF_LANGUAGEPROFILE profile = ats->ats->LanguageProfile;
+            ITfThreadMgrEx *tm = ats->ats->pITfThreadMgrEx;
+
+            profile.langid = lp->langid;
+            profile.guidProfile = lp->guidProfile;
+            ats->ats->LanguageProfile = profile;
+            set_selected_profile();
+            if (tm)
+                ThreadMgr_NotifyProfileActivation(tm, &profile, TF_IPSINK_FLAG_ACTIVE);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+EXTERN_C
 BOOL get_active_textservice(REFCLSID rclsid, TF_LANGUAGEPROFILE *profile)
 {
     AtsEntry *ats;

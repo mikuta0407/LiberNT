@@ -1008,6 +1008,78 @@ add_tip_profiles(_In_ CEnumTfInputProcessorProfiles *pEnum, _In_ LANGID langid, 
     RegCloseKey(hTips);
 }
 
+static BOOL
+is_enabled_profile(_In_ REFCLSID rclsid, _In_ LANGID langid, _In_ REFGUID guidProfile)
+{
+    BOOL fEnabled;
+    HKEY hKey;
+
+    if (!open_language_profile_key(rclsid, langid, guidProfile, KEY_READ, &hKey))
+        return FALSE;
+    RegCloseKey(hKey);
+    return SUCCEEDED(get_language_profile_enabled(rclsid, langid, guidProfile, &fEnabled)) && fEnabled;
+}
+
+static BOOL
+activate_layout_of_language(_In_ LANGID langid)
+{
+    INT cLayouts = GetKeyboardLayoutList(0, NULL);
+    HKL *phkls = (cLayouts > 0) ? (HKL *)cicMemAlloc(cLayouts * sizeof(HKL)) : NULL;
+    BOOL fActivated = FALSE;
+
+    if (!phkls)
+        return FALSE;
+    cLayouts = GetKeyboardLayoutList(cLayouts, phkls);
+    for (INT i = 0; i < cLayouts && !fActivated; ++i)
+    {
+        if (LOWORD(HandleToUlong(phkls[i])) == langid)
+            fActivated = ActivateKeyboardLayout(phkls[i], 0) != NULL;
+    }
+    cicMemFree(phkls);
+    return fActivated;
+}
+
+static HRESULT
+activate_profile(_In_ REFCLSID rclsid, _In_ LANGID langid, _In_ REFGUID guidProfile)
+{
+    TF_LANGUAGEPROFILE profile = {};
+
+    profile.clsid = rclsid;
+    profile.langid = langid;
+    profile.guidProfile = guidProfile;
+    profile.fActive = TRUE;
+    return switch_active_profile(&profile) ? S_OK : add_active_textservice(&profile);
+}
+
+static BOOL
+find_next_profile(_In_ const TF_LANGUAGEPROFILE *pCurrent, _Out_ TF_INPUTPROCESSORPROFILE *pNext)
+{
+    CEnumTfInputProcessorProfiles *pEnum = new(cicNoThrow) CEnumTfInputProcessorProfiles();
+    TF_INPUTPROCESSORPROFILE profile;
+    BOOL fAny = FALSE, fPassed = FALSE, fFound = FALSE;
+    ULONG cFetched;
+
+    if (!pEnum)
+        return FALSE;
+    add_tip_profiles(pEnum, pCurrent->langid, FALSE);
+    while (!fFound && pEnum->Next(1, &profile, &cFetched) == S_OK)
+    {
+        if (profile.clsid == pCurrent->clsid && profile.guidProfile == pCurrent->guidProfile)
+        {
+            fPassed = TRUE;
+            continue;
+        }
+        if (!(profile.dwFlags & TF_IPP_FLAG_ENABLED) || profile.catid != pCurrent->catid)
+            continue;
+        if (fPassed || !fAny)
+            *pNext = profile;
+        fAny = TRUE;
+        fFound = fPassed;
+    }
+    pEnum->Release();
+    return fAny;
+}
+
 STDMETHODIMP CInputProcessorProfiles::ActivateProfile(
     _In_ DWORD dwProfileType,
     _In_ LANGID langid,
@@ -1023,10 +1095,22 @@ STDMETHODIMP CInputProcessorProfiles::ActivateProfile(
     {
         case TF_PROFILETYPE_INPUTPROCESSOR:
         {
-            TF_LANGUAGEPROFILE active;
-            if (get_active_textservice(clsid, &active) && active.langid == langid && active.guidProfile == guidProfile)
+            TF_LANGUAGEPROFILE profile;
+            if (get_active_textservice(clsid, &profile) && profile.langid == langid &&
+                profile.guidProfile == guidProfile)
+            {
                 return S_OK;
-            return ActivateLanguageProfile(clsid, langid, guidProfile);
+            }
+            if (dwFlags & TF_IPPMF_ENABLEPROFILE)
+                EnableLanguageProfile(clsid, langid, guidProfile, TRUE);
+            if (!is_enabled_profile(clsid, langid, guidProfile))
+                return E_FAIL;
+            if (langid != LOWORD(HandleToUlong(GetKeyboardLayout(0))) &&
+                (!(dwFlags & TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE) || !activate_layout_of_language(langid)))
+            {
+                return E_INVALIDARG;
+            }
+            return activate_profile(clsid, langid, guidProfile);
         }
         case TF_PROFILETYPE_KEYBOARDLAYOUT:
             /* FIXME: Windows 11 also fails an installed layout when the thread has no active thread manager */
@@ -1048,15 +1132,28 @@ STDMETHODIMP CInputProcessorProfiles::DeactivateProfile(
     _In_ DWORD dwFlags)
 {
     TF_LANGUAGEPROFILE active;
+    TF_INPUTPROCESSORPROFILE next;
 
     TRACE("(%p)->(%d %x %s %s %p %x)\n", this, dwProfileType, langid, debugstr_guid(&clsid),
           debugstr_guid(&guidProfile), hkl, dwFlags);
 
-    if (dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR && get_active_textservice(clsid, &active) &&
-        active.langid == langid && active.guidProfile == guidProfile)
+    if (dwProfileType != TF_PROFILETYPE_INPUTPROCESSOR)
+        return E_INVALIDARG;
+    if (!is_enabled_profile(clsid, langid, guidProfile))
+        return E_FAIL;
+    if ((!get_active_textservice(clsid, &active) && !find_selected_profile(&active)) || active.clsid != clsid ||
+        active.langid != langid || active.guidProfile != guidProfile)
     {
-        deactivate_textservice_by_category(active.catid);
+        return S_OK;
     }
+    if (dwFlags & TF_IPPMF_DISABLEPROFILE)
+        EnableLanguageProfile(clsid, langid, guidProfile, FALSE);
+
+    /* TODO: Windows 11 also selects an enabled keyboard layout of the language in its turn */
+    if (find_next_profile(&active, &next))
+        activate_profile(next.clsid, next.langid, next.guidProfile);
+    else
+        deactivate_textservice_by_category(active.catid);
     return S_OK;
 }
 

@@ -94,6 +94,7 @@ HRESULT activate_textservices(ITfThreadMgrEx *tm);
 HRESULT activate_default_textservice(LANGID langid);
 BOOL has_selected_profile(void);
 void set_selected_profile(void);
+BOOL switch_active_profile(const TF_LANGUAGEPROFILE *lp);
 void stop_textservices(ITfThreadMgrEx *tm);
 void deactivate_textservice_by_category(REFGUID catid);
 HRESULT deactivate_textservices(ITfThreadMgrEx *tm);

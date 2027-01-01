@@ -280,6 +280,224 @@ static void TestForegroundWithoutWindow(void)
     pMgr->Release();
 }
 
+static const GUID s_guidProfile2 = {0x6b3a3f42, 0x51d2, 0x4c1e, {0x9a, 0x37, 0x1f, 0x52, 0x8c, 0x0e, 0x4d, 0x71}};
+static const GUID s_guidMissing = {0x6b3a3f43, 0x51d2, 0x4c1e, {0x9a, 0x37, 0x1f, 0x52, 0x8c, 0x0e, 0x4d, 0x71}};
+
+class CActivationSink : public ITfInputProcessorProfileActivationSink
+{
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override
+    {
+        *ppv = (riid == IID_IUnknown || riid == IID_ITfInputProcessorProfileActivationSink) ? this : NULL;
+        return *ppv ? S_OK : E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+    STDMETHODIMP OnActivated(DWORD dwProfileType, LANGID langid, REFCLSID clsid, REFGUID catid, REFGUID guidProfile,
+                             HKL hkl, DWORD dwFlags) override
+    {
+        ++cCalls;
+        guidLast = guidProfile;
+        dwLastFlags = dwFlags;
+        return S_OK;
+    }
+    ULONG cCalls;
+    GUID guidLast;
+    DWORD dwLastFlags;
+};
+
+static void SetUpProfile(LANGID langid, REFGUID guidProfile, BOOL fAdd)
+{
+    typedef BOOL (WINAPI *FN_InstallLayoutOrTip)(LPCWSTR, DWORD);
+    HMODULE hInput = LoadLibraryW(L"input.dll");
+    FN_InstallLayoutOrTip fnInstall =
+        hInput ? (FN_InstallLayoutOrTip)GetProcAddress(hInput, "InstallLayoutOrTip") : NULL;
+    ITfInputProcessorProfiles *pProfiles = NULL;
+    WCHAR szClsid[40], szProfile[40], szTip[100];
+
+    CoCreateInstance(CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_INPROC_SERVER, IID_ITfInputProcessorProfiles,
+                     (void **)&pProfiles);
+    if (!pProfiles)
+        return;
+    StringFromGUID2(CLSID_TestTip, szClsid, _countof(szClsid));
+    StringFromGUID2(guidProfile, szProfile, _countof(szProfile));
+    StringCchPrintfW(szTip, _countof(szTip), L"%04X:%s%s", langid, szClsid, szProfile);
+    if (fAdd)
+    {
+        ok_hr(pProfiles->AddLanguageProfile(CLSID_TestTip, langid, guidProfile, L"Test TIP 2", 10, NULL, 0, 0), S_OK);
+        ok_hr(pProfiles->EnableLanguageProfile(CLSID_TestTip, langid, guidProfile, TRUE), S_OK);
+    }
+    if (fnInstall)
+        fnInstall(szTip, fAdd ? 0 : 1);
+    if (!fAdd)
+        pProfiles->RemoveLanguageProfile(CLSID_TestTip, langid, guidProfile);
+    pProfiles->Release();
+}
+
+static BOOL WaitForProfile(LANGID langid, REFGUID guidProfile)
+{
+    ITfInputProcessorProfileMgr *pProfileMgr = NULL;
+    TF_INPUTPROCESSORPROFILE profile = {};
+
+    CoCreateInstance(CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_INPROC_SERVER, IID_ITfInputProcessorProfileMgr,
+                     (void **)&pProfileMgr);
+    if (!pProfileMgr)
+        return FALSE;
+    for (UINT i = 0; i < 100 && !(profile.dwFlags & TF_IPP_FLAG_ENABLED); i++)
+    {
+        Pump();
+        if (i)
+            MsgWaitForMultipleObjects(0, NULL, FALSE, 100, QS_ALLINPUT);
+        if (pProfileMgr->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR, langid, CLSID_TestTip, guidProfile, NULL,
+                                    &profile) != S_OK)
+        {
+            profile.dwFlags = 0;
+        }
+    }
+    pProfileMgr->Release();
+    return !!(profile.dwFlags & TF_IPP_FLAG_ENABLED);
+}
+
+static ULONG CountEnabledProfiles(ITfInputProcessorProfileMgr *pProfileMgr, LANGID langid)
+{
+    IEnumTfInputProcessorProfiles *pEnum = NULL;
+    TF_INPUTPROCESSORPROFILE profile;
+    ULONG cFetched, cEnabled = 0;
+
+    ok_hr(pProfileMgr->EnumProfiles(langid, &pEnum), S_OK);
+    if (!pEnum)
+        return 0;
+    while (pEnum->Next(1, &profile, &cFetched) == S_OK && cFetched)
+    {
+        if (profile.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR && profile.langid == langid &&
+            profile.catid == GUID_TFCAT_TIP_KEYBOARD && (profile.dwFlags & TF_IPP_FLAG_ENABLED))
+        {
+            ++cEnabled;
+        }
+    }
+    pEnum->Release();
+    return cEnabled;
+}
+
+#define ok_active(type, langid, guid) ok_active_(__LINE__, pProfileMgr, type, langid, guid)
+static void ok_active_(int line, ITfInputProcessorProfileMgr *pProfileMgr, DWORD dwType, LANGID langid, REFGUID guid)
+{
+    TF_INPUTPROCESSORPROFILE profile = {};
+    HRESULT hr = pProfileMgr->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &profile);
+    ok_(__FILE__, line)(hr == S_OK, "GetActiveProfile returned 0x%lx\n", hr);
+    ok_(__FILE__, line)(profile.dwProfileType == dwType, "type %lu\n", profile.dwProfileType);
+    ok_(__FILE__, line)(profile.langid == langid, "language 0x%x\n", profile.langid);
+    ok_(__FILE__, line)(profile.guidProfile == guid, "profile %s\n", wine_dbgstr_guid(&profile.guidProfile));
+}
+
+static void TestNextProfile(BOOL fActivate)
+{
+    static CActivationSink s_sink;
+    LANGID langid = LOWORD(s_hklTip), langidOther = LOWORD(s_hklOther);
+    ITfInputProcessorProfileMgr *pProfileMgr = NULL;
+    ITfInputProcessorProfiles *pProfiles = NULL;
+    ITfThreadMgrEx *pMgr = CreateManager();
+    ITfSource *pSource = NULL;
+    TF_INPUTPROCESSORPROFILE profile = {}, previous;
+    DWORD dwCookie = 0;
+    BOOL fEnabled, fFirst = FALSE;
+    TfClientId tid;
+
+    CoCreateInstance(CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_INPROC_SERVER, IID_ITfInputProcessorProfileMgr,
+                     (void **)&pProfileMgr);
+    if (!pMgr || !pProfileMgr)
+        return;
+    if (!fActivate)
+    {
+        ok_hr(pProfileMgr->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &profile), S_OK);
+        ok_long(profile.dwProfileType, TF_PROFILETYPE_INPUTPROCESSOR);
+        ok_hr(pProfileMgr->DeactivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langid, profile.clsid, profile.guidProfile,
+                                             NULL, 0), S_OK);
+        previous = profile;
+        ok_hr(pProfileMgr->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &profile), S_OK);
+        ok_long(profile.dwProfileType, TF_PROFILETYPE_INPUTPROCESSOR);
+        ok(profile.guidProfile != previous.guidProfile, "the profile did not change\n");
+        pProfileMgr->Release();
+        pMgr->Release();
+        return;
+    }
+
+    pProfileMgr->QueryInterface(IID_ITfInputProcessorProfiles, (void **)&pProfiles);
+    pMgr->QueryInterface(IID_ITfSource, (void **)&pSource);
+    ok_hr(pMgr->ActivateEx(&tid, 0), S_OK);
+    ok_active(TF_PROFILETYPE_INPUTPROCESSOR, langid, GUID_TestTipProfile);
+    ok_hr(pSource->AdviseSink(IID_ITfInputProcessorProfileActivationSink, &s_sink, &dwCookie), S_OK);
+
+    ok_hr(pProfileMgr->DeactivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langid, CLSID_TestTip, s_guidMissing, NULL, 0),
+          E_FAIL);
+    ok_hr(pProfileMgr->DeactivateProfile(TF_PROFILETYPE_KEYBOARDLAYOUT, langid, s_guidNull, s_guidNull, s_hklTip, 0),
+          E_INVALIDARG);
+    ok_hr(pProfileMgr->DeactivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langid, CLSID_TestTip, s_guidProfile2, NULL, 0),
+          S_OK);
+    ok_active(TF_PROFILETYPE_INPUTPROCESSOR, langid, GUID_TestTipProfile);
+    ok_long(s_sink.cCalls, 0);
+
+    ULONG cActivate = g_pTip->cActivate, cDeactivate = g_pTip->cDeactivate;
+    ok_hr(pProfileMgr->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langid, CLSID_TestTip, s_guidMissing, NULL, 0),
+          E_FAIL);
+    ok_hr(pProfileMgr->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langid, CLSID_TestTip, s_guidProfile2, NULL, 0),
+          S_OK);
+    ok_active(TF_PROFILETYPE_INPUTPROCESSOR, langid, s_guidProfile2);
+    ok_long(g_pTip->cActivate - cActivate, 0);
+    ok_long(g_pTip->cDeactivate - cDeactivate, 0);
+    ok_long(s_sink.cCalls, 1);
+    ok(s_sink.guidLast == s_guidProfile2, "profile %s\n", wine_dbgstr_guid(&s_sink.guidLast));
+    ok(s_sink.dwLastFlags & TF_IPSINK_FLAG_ACTIVE, "flags 0x%lx\n", s_sink.dwLastFlags);
+
+    ULONG cEnabled = CountEnabledProfiles(pProfileMgr, langid);
+    ok(cEnabled >= 2, "%lu profiles\n", cEnabled);
+    pProfileMgr->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &profile);
+    for (ULONG i = 0; i < cEnabled; i++)
+    {
+        previous = profile;
+        ok_hr(pProfileMgr->DeactivateProfile(previous.dwProfileType, previous.langid, previous.clsid,
+                                             previous.guidProfile, NULL, 0), S_OK);
+        ok_hr(pProfileMgr->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &profile), S_OK);
+        ok_long(profile.dwProfileType, TF_PROFILETYPE_INPUTPROCESSOR);
+        ok_int(profile.langid, langid);
+        ok(profile.guidProfile != previous.guidProfile, "step %lu: the profile did not change\n", i);
+        fFirst = fFirst || profile.guidProfile == GUID_TestTipProfile;
+    }
+    ok(fFirst, "the first profile was left out\n");
+    ok_active(TF_PROFILETYPE_INPUTPROCESSOR, langid, s_guidProfile2);
+
+    ok_hr(pProfileMgr->DeactivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langid, CLSID_TestTip, s_guidProfile2, NULL,
+                                         TF_IPPMF_DISABLEPROFILE), S_OK);
+    fEnabled = TRUE;
+    ok_hr(pProfiles->IsEnabledLanguageProfile(CLSID_TestTip, langid, s_guidProfile2, &fEnabled), S_OK);
+    ok_int(fEnabled, FALSE);
+    ok_hr(pProfileMgr->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langid, CLSID_TestTip, s_guidProfile2, NULL, 0),
+          E_FAIL);
+    ok_hr(pProfileMgr->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langid, CLSID_TestTip, s_guidProfile2, NULL,
+                                       TF_IPPMF_ENABLEPROFILE), S_OK);
+    ok_hr(pProfiles->IsEnabledLanguageProfile(CLSID_TestTip, langid, s_guidProfile2, &fEnabled), S_OK);
+    ok_int(!!fEnabled, TRUE);
+    ok_active(TF_PROFILETYPE_INPUTPROCESSOR, langid, s_guidProfile2);
+
+    ok_hr(pProfileMgr->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langidOther, CLSID_TestTip, GUID_TestTipProfile,
+                                       NULL, 0), E_INVALIDARG);
+    ok_active(TF_PROFILETYPE_INPUTPROCESSOR, langid, s_guidProfile2);
+    ok_hr(pProfileMgr->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langidOther, CLSID_TestTip, GUID_TestTipProfile,
+                                       NULL, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE), S_OK);
+    ok_active(TF_PROFILETYPE_INPUTPROCESSOR, langidOther, GUID_TestTipProfile);
+    ok_int(LOWORD(GetKeyboardLayout(0)), langidOther);
+    ok_hr(pProfileMgr->DeactivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langidOther, CLSID_TestTip,
+                                         GUID_TestTipProfile, NULL, 0), S_OK);
+    ok_active(TF_PROFILETYPE_KEYBOARDLAYOUT, langidOther, s_guidNull);
+
+    ok_hr(pSource->UnadviseSink(dwCookie), S_OK);
+    ok_hr(pMgr->Deactivate(), S_OK);
+    pSource->Release();
+    pProfiles->Release();
+    pProfileMgr->Release();
+    pMgr->Release();
+}
+
 static DWORD WINAPI TestThread(LPVOID pv)
 {
     CoInitialize(NULL);
@@ -290,6 +508,8 @@ static DWORD WINAPI TestThread(LPVOID pv)
         case 3: TestDeselect(); break;
         case 4: TestForeground(); break;
         case 5: TestForegroundWithoutWindow(); break;
+        case 6: TestNextProfile(FALSE); break;
+        case 7: TestNextProfile(TRUE); break;
     }
     CoUninitialize();
     return 0;
@@ -378,6 +598,18 @@ START_TEST(activeprofile)
         ok(fSelected, "the test text service is not selected\n");
         for (UINT_PTR i = 1; fSelected && i < 6; i++)
             RunThread(i);
+        if (fSelected)
+        {
+            SetUpProfile(LOWORD(s_hklTip), s_guidProfile2, TRUE);
+            SetUpProfile(LOWORD(s_hklOther), GUID_TestTipProfile, TRUE);
+            ok(WaitForProfile(LOWORD(s_hklTip), s_guidProfile2), "the second profile is not enabled\n");
+            ok(WaitForProfile(LOWORD(s_hklOther), GUID_TestTipProfile), "the other language is not enabled\n");
+            ok(SelectTestTip(), "the test text service is not selected\n");
+            RunThread(6);
+            RunThread(7);
+            SetUpProfile(LOWORD(s_hklOther), GUID_TestTipProfile, FALSE);
+            SetUpProfile(LOWORD(s_hklTip), s_guidProfile2, FALSE);
+        }
     }
     else
     {
