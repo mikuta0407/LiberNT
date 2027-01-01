@@ -3735,7 +3735,10 @@ FillTM(TEXTMETRICW *TM, PFONTGDI FontGDI,
     if (!pOS2)
         return;
 
-    XScale = FT_DivFix(Face->size->metrics.x_ppem, Face->units_per_EM);
+    if (FontGDI->lfWidth != 0)
+        XScale = Face->size->metrics.x_scale >> 6;
+    else
+        XScale = FT_DivFix(Face->size->metrics.x_ppem, Face->units_per_EM);
 
     if ((FT_Short)pOS2->usWinAscent + (FT_Short)pOS2->usWinDescent == 0)
     {
@@ -5394,6 +5397,14 @@ IntGdiLoadVDMX(FT_Face face, LONG lfHeight, LONG *pyMax, LONG *pyMin)
     return ppem;
 }
 
+static FT_Long
+IntGetRequestWidth64(_In_ FT_Face Face, _In_ const TT_OS2 *pOS2, _In_ LONG lfWidth)
+{
+    FT_Long Width64 = FT_MulDiv(min(lfWidth, USHORT_MAX) << 6, Face->units_per_EM, pOS2->xAvgCharWidth);
+
+    return min(max(Width64, 64), (FT_Long)USHORT_MAX << 6);
+}
+
 static FT_Error
 IntRequestFontSize(PFONTGDI FontGDI, LONG lfWidth, LONG lfHeight)
 {
@@ -5535,22 +5546,7 @@ IntRequestFontSize(PFONTGDI FontGDI, LONG lfWidth, LONG lfHeight)
     EmHeight = max(EmHeight, 1);
     EmHeight = min(EmHeight, USHORT_MAX);
 
-#if 1
-    /* I think this is wrong implementation but its test result is better. */
-    if (lfWidth != 0)
-        req.width = (FT_Long)min(FT_MulDiv(lfWidth, face->units_per_EM, pOS2->xAvgCharWidth), USHORT_MAX) << 6;
-#else
-    /* I think this is correct implementation but it is mismatching to the
-       other metric functions. The test result is bad. */
-    if (lfWidth != 0)
-        req.width = (FT_MulDiv(lfWidth, 96 * 5, 72 * 3) << 6); /* ??? FIXME */
-#endif
-    else
-        req.width = 0;
-
-    /* HACK: We do not handle small widths well, so just use zero for these. See CORE-19870. */
-    if (lfWidth < 10 && !FT_IS_FIXED_WIDTH(face))
-        req.width = 0;
+    req.width = lfWidth ? IntGetRequestWidth64(face, pOS2, lfWidth) : 0;
 
     req.type           = FT_SIZE_REQUEST_TYPE_NOMINAL;
     req.height         = EmHeight64 ? min(max(EmHeight64, 64), (FT_Long)USHORT_MAX << 6) : (EmHeight << 6);
@@ -5670,22 +5666,7 @@ IntRequestFontSizeEx(FT_Face face, const LOGFONTW *plf)
     EmHeight = max(EmHeight, 1);
     EmHeight = min(EmHeight, USHORT_MAX);
 
-#if 1
-    /* I think this is wrong implementation but its test result is better. */
-    if (lfWidth != 0)
-        req.width = (FT_Long)min(FT_MulDiv(lfWidth, face->units_per_EM, pOS2->xAvgCharWidth), USHORT_MAX) << 6;
-#else
-    /* I think this is correct implementation but it is mismatching to the
-       other metric functions. The test result is bad. */
-    if (lfWidth != 0)
-        req.width = (FT_MulDiv(lfWidth, 96 * 5, 72 * 3) << 6); /* ??? FIXME */
-#endif
-    else
-        req.width = 0;
-
-    /* HACK: We do not handle small widths well, so just use zero for these. See CORE-19870. */
-    if (lfWidth < 10 && !FT_IS_FIXED_WIDTH(face))
-        req.width = 0;
+    req.width = lfWidth ? IntGetRequestWidth64(face, pOS2, lfWidth) : 0;
 
     req.type           = FT_SIZE_REQUEST_TYPE_NOMINAL;
     req.height         = EmHeight64 ? min(max(EmHeight64, 64), (FT_Long)USHORT_MAX << 6) : (EmHeight << 6);
