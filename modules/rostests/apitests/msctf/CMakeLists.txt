@@ -3,6 +3,7 @@ add_definitions(-DINITGUID)
 
 list(APPEND SOURCE
     activeflags.cpp
+    activeprofile.cpp
     category.cpp
     compartment.cpp
     composition.cpp

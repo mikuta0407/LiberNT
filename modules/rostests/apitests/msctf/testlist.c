@@ -2,6 +2,7 @@
 #include <apitest.h>
 
 extern void func_activeflags(void);
+extern void func_activeprofile(void);
 extern void func_category(void);
 extern void func_compartment(void);
 extern void func_composition(void);
@@ -33,6 +34,7 @@ extern void func_trackprop(void);
 const struct test winetest_testlist[] =
 {
     { "activeflags", func_activeflags },
+    { "activeprofile", func_activeprofile },
     { "category", func_category },
     { "compartment", func_compartment },
     { "composition", func_composition },

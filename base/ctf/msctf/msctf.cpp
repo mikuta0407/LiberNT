@@ -39,6 +39,21 @@ static struct list *current_textservices(UINT **ppActivated)
     return tm ? ThreadMgr_GetTextServices(tm, ppActivated) : NULL;
 }
 
+EXTERN_C
+BOOL has_selected_profile(void)
+{
+    ITfThreadMgrEx *tm = (ITfThreadMgrEx *)TlsGetValue(g_dwTLSIndex);
+    return tm && *ThreadMgr_GetProfileSelected(tm);
+}
+
+EXTERN_C
+void set_selected_profile(void)
+{
+    ITfThreadMgrEx *tm = (ITfThreadMgrEx *)TlsGetValue(g_dwTLSIndex);
+    if (tm)
+        *ThreadMgr_GetProfileSelected(tm) = TRUE;
+}
+
 static CookieInternal *cookies;
 static SRWLOCK s_cookieLock = SRWLOCK_INIT;
 static UINT id_last;
@@ -437,6 +452,7 @@ static HRESULT deactivate_given_ts(ActivatedTextService *actsvr)
     {
         actsvr->pITfTextInputProcessor = NULL;
         actsvr->pITfThreadMgrEx = NULL;
+        ThreadMgr_ReleaseForeground(tm, actsvr->LanguageProfile.clsid);
         TfClientId previous = begin_textservice_transition(actsvr->tid);
         hr = processor->Deactivate();
         end_textservice_transition(previous);
@@ -475,6 +491,7 @@ static void deactivate_remove_conflicting_ts(REFCLSID catid)
 EXTERN_C
 void deactivate_textservice_by_category(REFGUID catid)
 {
+    set_selected_profile();
     deactivate_remove_conflicting_ts(catid);
 }
 
@@ -538,6 +555,7 @@ HRESULT add_active_textservice(TF_LANGUAGEPROFILE *lp)
 
     entry->ats = actsvr;
     list_add_head(list, &entry->entry);
+    set_selected_profile();
 
     if (*pActivated > 0)
         activate_given_ts(actsvr, tm);

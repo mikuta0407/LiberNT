@@ -14,6 +14,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(msctf);
 ////////////////////////////////////////////////////////////////////////////
 
 static BOOL find_user_input_method(_In_ LANGID langid, _Out_ CLSID *pclsid, _Out_ GUID *pguidProfile);
+static BOOL find_selected_profile(_Out_ TF_LANGUAGEPROFILE *profile);
 
 class CInputProcessorProfiles
     : public ITfInputProcessorProfiles
@@ -563,7 +564,7 @@ STDMETHODIMP CInputProcessorProfiles::GetActiveLanguageProfile(
     if (cicIsNullPtr(&rclsid) || !plangid || !pguidProfile)
         return E_INVALIDARG;
 
-    if (get_active_textservice(rclsid, &profile))
+    if (get_active_textservice(rclsid, &profile) || (find_selected_profile(&profile) && profile.clsid == rclsid))
     {
         *plangid = profile.langid;
         *pguidProfile = profile.guidProfile;
@@ -571,6 +572,7 @@ STDMETHODIMP CInputProcessorProfiles::GetActiveLanguageProfile(
     }
     else
     {
+        *plangid = 0;
         *pguidProfile = GUID_NULL;
         return S_FALSE;
     }
@@ -1237,7 +1239,7 @@ STDMETHODIMP CInputProcessorProfiles::GetActiveProfile(
 
     profile.catid = catid;
     profile.dwFlags = TF_IPP_FLAG_ACTIVE | TF_IPP_FLAG_ENABLED;
-    if (get_active_textservice_by_category(catid, &languageProfile))
+    if (find_selected_profile(&languageProfile))
     {
         profile.dwProfileType = TF_PROFILETYPE_INPUTPROCESSOR;
         profile.langid = languageProfile.langid;
@@ -2037,6 +2039,33 @@ supports_secure_mode(REFCLSID clsid)
     return hr == S_OK && category == GUID_TFCAT_TIPCAP_SECUREMODE;
 }
 
+static BOOL
+find_default_profile(_In_ LANGID langid, _Out_ TF_LANGUAGEPROFILE *profile)
+{
+    BOOL fEnabled;
+
+    ZeroMemory(profile, sizeof(*profile));
+    if (!find_user_input_method(langid, &profile->clsid, &profile->guidProfile))
+        return FALSE;
+    if (FAILED(get_language_profile_enabled(profile->clsid, langid, profile->guidProfile, &fEnabled)) || !fEnabled)
+        return FALSE;
+    if (is_secure_desktop() && !supports_secure_mode(profile->clsid))
+        return FALSE;
+
+    profile->langid = langid;
+    profile->catid = GUID_TFCAT_TIP_KEYBOARD;
+    profile->fActive = TRUE;
+    return TRUE;
+}
+
+static BOOL
+find_selected_profile(_Out_ TF_LANGUAGEPROFILE *profile)
+{
+    if (get_active_textservice_by_category(GUID_TFCAT_TIP_KEYBOARD, profile))
+        return TRUE;
+    return !has_selected_profile() && find_default_profile(LOWORD(HandleToUlong(GetKeyboardLayout(0))), profile);
+}
+
 EXTERN_C
 HRESULT activate_default_textservice(LANGID langid)
 {
@@ -2044,24 +2073,9 @@ HRESULT activate_default_textservice(LANGID langid)
 
     if (get_active_textservice_by_category(GUID_TFCAT_TIP_KEYBOARD, &profile))
         return S_OK;
-
-    CLSID clsid;
-    GUID guidProfile;
-    if (!find_user_input_method(langid, &clsid, &guidProfile))
+    if (!find_default_profile(langid, &profile))
         return S_FALSE;
 
-    BOOL fEnabled;
-    if (FAILED(get_language_profile_enabled(clsid, langid, guidProfile, &fEnabled)) || !fEnabled)
-        return S_FALSE;
-
-    if (is_secure_desktop() && !supports_secure_mode(clsid))
-        return S_FALSE;
-
-    TRACE("activating %s %s for %04x\n", debugstr_guid(&clsid), debugstr_guid(&guidProfile), langid);
-    ZeroMemory(&profile, sizeof(profile));
-    profile.clsid = clsid;
-    profile.langid = langid;
-    profile.guidProfile = guidProfile;
-    profile.fActive = TRUE;
+    TRACE("activating %s %s for %04x\n", debugstr_guid(&profile.clsid), debugstr_guid(&profile.guidProfile), langid);
     return add_active_textservice(&profile);
 }

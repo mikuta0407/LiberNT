@@ -93,11 +93,16 @@ public:
 
     void CleanupContextSinks(TfClientId tid);
     void NotifyProfileActivation(const TF_LANGUAGEPROFILE *profile, DWORD flags);
+    void ReleaseForeground(REFCLSID clsid);
     struct list *TextServices(UINT **ppActivated)
     {
         if (ppActivated)
             *ppActivated = &m_TextServicesActivated;
         return &m_TextServices;
+    }
+    BOOL *ProfileSelected()
+    {
+        return &m_fProfileSelected;
     }
 
     // ** IUnknown methods **
@@ -290,6 +295,7 @@ protected:
     /* text services activated on this thread */
     struct list m_TextServices;
     UINT m_TextServicesActivated;
+    BOOL m_fProfileSelected;
 
     struct FunctionProviderEntry
     {
@@ -450,6 +456,7 @@ CThreadMgr::CThreadMgr()
 
     list_init(&m_TextServices);
     m_TextServicesActivated = 0;
+    m_fProfileSelected = FALSE;
 }
 
 CThreadMgr::~CThreadMgr()
@@ -1271,7 +1278,8 @@ STDMETHODIMP CThreadMgr::GetForeground(_Out_ CLSID *pclsid)
     if (!pclsid)
         return E_INVALIDARG;
 
-    if (m_foregroundTextService == GUID_NULL)
+    *pclsid = GUID_NULL;
+    if (m_foregroundTextService == GUID_NULL || !::GetFocus())
         return S_FALSE;
 
     *pclsid = m_foregroundTextService;
@@ -2199,6 +2207,31 @@ void ThreadMgr_CleanupContextSinks(ITfThreadMgrEx *iface, TfClientId tid)
 {
     CThreadMgr *This = static_cast<CThreadMgr *>(iface);
     This->CleanupContextSinks(tid);
+}
+
+void CThreadMgr::ReleaseForeground(REFCLSID clsid)
+{
+    ITfKeyEventSink *sink = m_foregroundKeyEventSink;
+
+    if (!sink || m_foregroundTextService != clsid)
+        return;
+
+    m_foregroundKeyEventSink = NULL;
+    m_foregroundTextService = GUID_NULL;
+    sink->OnSetFocus(FALSE);
+    sink->Release();
+}
+
+EXTERN_C
+void ThreadMgr_ReleaseForeground(ITfThreadMgrEx *iface, REFCLSID clsid)
+{
+    static_cast<CThreadMgr *>(iface)->ReleaseForeground(clsid);
+}
+
+EXTERN_C
+BOOL *ThreadMgr_GetProfileSelected(ITfThreadMgrEx *iface)
+{
+    return static_cast<CThreadMgr *>(iface)->ProfileSelected();
 }
 
 void CThreadMgr::NotifyProfileActivation(const TF_LANGUAGEPROFILE *profile, DWORD flags)
