@@ -243,6 +243,43 @@ static void TestForeground(void)
     pMgr->Release();
 }
 
+static void TestForegroundWithoutWindow(void)
+{
+    static CKeySink s_sink;
+    ITfThreadMgrEx *pMgr = CreateManager();
+    ITfKeystrokeMgr *pKeyMgr = NULL;
+    ITfDocumentMgr *pDocMgr = NULL;
+    TfClientId tid;
+
+    if (!pMgr)
+        return;
+    pMgr->QueryInterface(IID_ITfKeystrokeMgr, (void **)&pKeyMgr);
+    ok_hr(pMgr->ActivateEx(&tid, 0), S_OK);
+    ok_hr(pMgr->CreateDocumentMgr(&pDocMgr), S_OK);
+    ok_hr(pKeyMgr->AdviseKeyEventSink(g_pTip->tid, &s_sink, TRUE), S_OK);
+    ok_foreground(pKeyMgr, TRUE);
+    ok_hr(pMgr->SetFocus(pDocMgr), S_OK);
+    ok_foreground(pKeyMgr, TRUE);
+
+    HWND hwnd = CreateFocusedWindow();
+    SetFocus(NULL);
+    Pump();
+    ok_foreground(pKeyMgr, FALSE);
+    ok_hr(pMgr->SetFocus(pDocMgr), S_OK);
+    ok_foreground(pKeyMgr, FALSE);
+    SetFocus(hwnd);
+    Pump();
+    ok_foreground(pKeyMgr, TRUE);
+    DestroyWindow(hwnd);
+    Pump();
+    ok_foreground(pKeyMgr, FALSE);
+
+    ok_hr(pMgr->Deactivate(), S_OK);
+    pDocMgr->Release();
+    pKeyMgr->Release();
+    pMgr->Release();
+}
+
 static DWORD WINAPI TestThread(LPVOID pv)
 {
     CoInitialize(NULL);
@@ -252,6 +289,7 @@ static DWORD WINAPI TestThread(LPVOID pv)
         case 2: TestProfile(TRUE, TF_TMAE_NOACTIVATETIP); break;
         case 3: TestDeselect(); break;
         case 4: TestForeground(); break;
+        case 5: TestForegroundWithoutWindow(); break;
     }
     CoUninitialize();
     return 0;
@@ -338,7 +376,7 @@ START_TEST(activeprofile)
     {
         BOOL fSelected = SelectTestTip();
         ok(fSelected, "the test text service is not selected\n");
-        for (UINT_PTR i = 1; fSelected && i < 5; i++)
+        for (UINT_PTR i = 1; fSelected && i < 6; i++)
             RunThread(i);
     }
     else

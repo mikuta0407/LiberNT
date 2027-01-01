@@ -273,6 +273,7 @@ protected:
 
     ITfKeyEventSink *m_foregroundKeyEventSink;
     CLSID m_foregroundTextService;
+    BOOL m_fHadWindowFocus;
 
     struct list m_CurrentPreservedKeys;
     struct list m_CreatedDocumentMgrs;
@@ -428,6 +429,7 @@ CThreadMgr::CThreadMgr()
     , m_activationCount(0)
     , m_activationFlags(0)
     , m_foregroundKeyEventSink(NULL)
+    , m_fHadWindowFocus(FALSE)
     , m_funcProviders(NULL)
     , m_cFuncProviders(0)
     , m_uiElements(NULL)
@@ -778,6 +780,9 @@ LRESULT CThreadMgr::_ThreadFocusHookProc(INT nCode, WPARAM wParam, LPARAM lParam
     if (nCode == HCBT_SETFOCUS) /* focus change within our thread */
     {
         struct list *cursor;
+
+        if (wParam)
+            m_fHadWindowFocus = TRUE;
 
         LIST_FOR_EACH(cursor, &m_AssociatedFocusWindows)
         {
@@ -1238,6 +1243,9 @@ STDMETHODIMP CThreadMgr::AdviseKeyEventSink(
         check->OnSetFocus(TRUE);
         m_foregroundKeyEventSink = check;
         m_foregroundTextService = textservice;
+        if (::GetFocus())
+            m_fHadWindowFocus = TRUE;
+        SetupWindowsHook();
     }
     return S_OK;
 }
@@ -1279,7 +1287,7 @@ STDMETHODIMP CThreadMgr::GetForeground(_Out_ CLSID *pclsid)
         return E_INVALIDARG;
 
     *pclsid = GUID_NULL;
-    if (m_foregroundTextService == GUID_NULL || !::GetFocus())
+    if (m_foregroundTextService == GUID_NULL || (m_fHadWindowFocus && !::GetFocus()))
         return S_FALSE;
 
     *pclsid = m_foregroundTextService;
