@@ -357,6 +357,21 @@ NTAPI
 ObFreeObjectCreateInfoBuffer(
     _In_ POBJECT_CREATE_INFORMATION ObjectCreateInfo);
 
+typedef struct _OBP_GRANT
+{
+    PSID *Sid;
+    ACCESS_MASK Access;
+    ULONG AceFlags;
+} OBP_GRANT;
+typedef const OBP_GRANT *PCOBP_GRANT;
+
+NTSTATUS
+NTAPI
+ObpBuildGrantedDescriptor(
+    _In_reads_(Count) PCOBP_GRANT Grants,
+    _In_ ULONG Count,
+    _Outptr_ PSECURITY_DESCRIPTOR *SecurityDescriptor);
+
 NTSTATUS
 NTAPI
 ObpCaptureObjectCreateInformation(
@@ -425,7 +440,8 @@ ObpLookupObjectName(
     _In_opt_ PVOID InsertObject,
     _Inout_ PACCESS_STATE AccessState,
     _Out_ POBP_LOOKUP_CONTEXT LookupContext,
-    _Out_ PVOID *FoundObject);
+    _Out_ PVOID *FoundObject,
+    _Out_ PBOOLEAN AccessChecked);
 
 VOID
 NTAPI
@@ -583,6 +599,11 @@ CODE_SEG("INIT")
 BOOLEAN
 NTAPI
 ObInitSystem(VOID);
+
+VOID
+NTAPI
+ObpForgetDriveLetters(
+    _In_ PDEVICE_MAP DeviceMap);
 
 VOID
 NTAPI

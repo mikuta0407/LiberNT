@@ -7,6 +7,7 @@
  */
 
 #include <ntoskrnl.h>
+#include <internal/psw32.h>
 #include "pspriv.h"
 #define NDEBUG
 #include <debug.h>
@@ -92,20 +93,23 @@ NTSTATUS
 NTAPI
 PspInvokeW32JobCallout(
     _In_ PEJOB Job,
-    _In_ PSW32JOBCALLOUTTYPE CalloutType,
+    _In_ ULONG Event,
     _In_opt_ PVOID Data)
 {
-    WIN32_JOBCALLOUT_PARAMETERS Parameters;
+    W32_JOB_CALLOUT Parameters;
+    ULONG SessionId;
 
     PAGED_CODE();
 
-    if (PspW32JobCallout == NULL) return STATUS_SUCCESS;
-
+    SessionId = Job->SessionId;
+    RtlZeroMemory(&Parameters, sizeof(Parameters));
+    Parameters.Header.Flags = W32_CALLOUT_FOR_SESSION;
+    Parameters.Header.SessionId = &SessionId;
     Parameters.Job = Job;
-    Parameters.CalloutType = CalloutType;
+    Parameters.Event = Event;
     Parameters.Data = Data;
 
-    return PspW32JobCallout(&Parameters);
+    return PsInvokeWin32Callout(W32CalloutJob, &Parameters);
 }
 
 /*
@@ -589,9 +593,10 @@ PspCloseJob(
     ExReleaseResourceLite(&Job->JobLock);
     KeLeaveCriticalRegion();
 
+    /* FIXME: Windows tells the window manager when the job is deleted, for every job */
     if (Job->UIRestrictionsClass != 0)
     {
-        PspInvokeW32JobCallout(Job, PsW32JobCalloutTerminate, NULL);
+        PspInvokeW32JobCallout(Job, W32_JOB_TERMINATE, NULL);
     }
 
     if ((Job->LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) != 0)
@@ -826,11 +831,10 @@ PspAssignProcessToJob(
 
     ExReleaseRundownProtection(&Process->RundownProtect);
 
+    /* FIXME: Windows tells the window manager about every process a desktop-restricted job takes */
     if (NT_SUCCESS(Status) && PsGetProcessWin32Process(Process) != NULL)
     {
-        PspInvokeW32JobCallout(Job,
-                               PsW32JobCalloutAddProcess,
-                               PsGetProcessWin32Process(Process));
+        PspInvokeW32JobCallout(Job, W32_JOB_ADD_PROCESS, Process);
     }
 
     return Status;
@@ -1223,7 +1227,7 @@ PsSetJobUIRestrictionsClass(
     KeLeaveCriticalRegion();
 
     PspInvokeW32JobCallout(Job,
-                           PsW32JobCalloutSetInformation,
+                           W32_JOB_SET_UI_RESTRICTIONS,
                            (PVOID)(ULONG_PTR)UIRestrictionsClass);
 }
 
@@ -1255,7 +1259,7 @@ PspSetJobUiRestrictions(
     KeLeaveCriticalRegion();
 
     PspInvokeW32JobCallout(Job,
-                           PsW32JobCalloutSetInformation,
+                           W32_JOB_SET_UI_RESTRICTIONS,
                            (PVOID)(ULONG_PTR)UIRestrictionsClass);
     return STATUS_SUCCESS;
 }
@@ -1427,12 +1431,7 @@ NtAssignProcessToJobObject(
 
     PAGED_CODE();
 
-    Status = ObReferenceObjectByHandle(JobHandle,
-                                       JOB_OBJECT_ASSIGN_PROCESS,
-                                       PsJobType,
-                                       PreviousMode,
-                                       (PVOID*)&Job,
-                                       NULL);
+    Status = PspReferenceJobHandle(JobHandle, JOB_OBJECT_ASSIGN_PROCESS, PreviousMode, &Job);
     if (!NT_SUCCESS(Status)) return Status;
 
     /*
@@ -1440,21 +1439,13 @@ NtAssignProcessToJobObject(
      * so it takes the right to set the process's state, not merely to name
      * the process.
      */
-    Status = ObReferenceObjectByHandle(ProcessHandle,
-                                       PROCESS_SET_QUOTA | PROCESS_TERMINATE,
-                                       PsProcessType,
-                                       PreviousMode,
-                                       (PVOID*)&Process,
-                                       NULL);
-    if (!NT_SUCCESS(Status))
+    Status = PspReferenceProcessHandle(ProcessHandle, PROCESS_SET_QUOTA | PROCESS_TERMINATE, PreviousMode, &Process);
+    if (NT_SUCCESS(Status))
     {
-        ObDereferenceObject(Job);
-        return Status;
+        Status = PspAssignProcessToJob(Process, Job);
+        ObDereferenceObject(Process);
     }
 
-    Status = PspAssignProcessToJob(Process, Job);
-
-    ObDereferenceObject(Process);
     ObDereferenceObject(Job);
 
     return Status;
@@ -1478,22 +1469,12 @@ NtIsProcessInJob(
 
     PAGED_CODE();
 
-    Status = ObReferenceObjectByHandle(ProcessHandle,
-                                       PROCESS_QUERY_LIMITED_INFORMATION,
-                                       PsProcessType,
-                                       PreviousMode,
-                                       (PVOID*)&Process,
-                                       NULL);
+    Status = PspReferenceProcessHandle(ProcessHandle, PROCESS_QUERY_LIMITED_INFORMATION, PreviousMode, &Process);
     if (!NT_SUCCESS(Status)) return Status;
 
     if (JobHandle != NULL)
     {
-        Status = ObReferenceObjectByHandle(JobHandle,
-                                           JOB_OBJECT_QUERY,
-                                           PsJobType,
-                                           PreviousMode,
-                                           (PVOID*)&Job,
-                                           NULL);
+        Status = PspReferenceJobHandle(JobHandle, JOB_OBJECT_QUERY, PreviousMode, &Job);
         if (!NT_SUCCESS(Status))
         {
             ObDereferenceObject(Process);
@@ -1530,12 +1511,7 @@ NtTerminateJobObject(
 
     PAGED_CODE();
 
-    Status = ObReferenceObjectByHandle(JobHandle,
-                                       JOB_OBJECT_TERMINATE,
-                                       PsJobType,
-                                       PreviousMode,
-                                       (PVOID*)&Job,
-                                       NULL);
+    Status = PspReferenceJobHandle(JobHandle, JOB_OBJECT_TERMINATE, PreviousMode, &Job);
     if (!NT_SUCCESS(Status)) return Status;
 
     /* A caller ending its own job keeps the exit it queued for itself until it has let go of the job */
@@ -1809,6 +1785,7 @@ NtQueryInformationJobObject(
 
     if (PreviousMode != KernelMode)
     {
+        Status = STATUS_SUCCESS;
         _SEH2_TRY
         {
             if (JobInformationLength != 0)
@@ -1822,20 +1799,16 @@ NtQueryInformationJobObject(
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+            Status = _SEH2_GetExceptionCode();
         }
         _SEH2_END;
+        if (!NT_SUCCESS(Status)) return Status;
     }
 
     /* A caller that names no job is asking about its own process's job */
     if (JobHandle != NULL)
     {
-        Status = ObReferenceObjectByHandle(JobHandle,
-                                           JOB_OBJECT_QUERY,
-                                           PsJobType,
-                                           PreviousMode,
-                                           (PVOID*)&Job,
-                                           NULL);
+        Status = PspReferenceJobHandle(JobHandle, JOB_OBJECT_QUERY, PreviousMode, &Job);
         if (!NT_SUCCESS(Status)) return Status;
     }
     else
@@ -1875,12 +1848,12 @@ NtQueryInformationJobObject(
             BasicAndIo.BasicInfo.TotalTerminatedProcesses =
                 Job->TotalTerminatedProcesses;
 
-            BasicAndIo.IoInfo.ReadOperationCount = Job->ReadOperationCount;
-            BasicAndIo.IoInfo.WriteOperationCount = Job->WriteOperationCount;
-            BasicAndIo.IoInfo.OtherOperationCount = Job->OtherOperationCount;
-            BasicAndIo.IoInfo.ReadTransferCount = Job->ReadTransferCount;
-            BasicAndIo.IoInfo.WriteTransferCount = Job->WriteTransferCount;
-            BasicAndIo.IoInfo.OtherTransferCount = Job->OtherTransferCount;
+            /* The job counts its transfers in the order and size of an IO_COUNTERS */
+            C_ASSERT(FIELD_OFFSET(EJOB, OtherTransferCount) - FIELD_OFFSET(EJOB, ReadOperationCount) ==
+                     FIELD_OFFSET(IO_COUNTERS, OtherTransferCount));
+            C_ASSERT(FIELD_OFFSET(EJOB, ReadTransferCount) - FIELD_OFFSET(EJOB, ReadOperationCount) ==
+                     FIELD_OFFSET(IO_COUNTERS, ReadTransferCount));
+            RtlCopyMemory(&BasicAndIo.IoInfo, &Job->ReadOperationCount, sizeof(IO_COUNTERS));
 
             Length = (JobInformationClass ==
                       JobObjectBasicAccountingInformation)
@@ -2266,12 +2239,7 @@ NtSetInformationJobObject(
         _SEH2_END;
     }
 
-    Status = ObReferenceObjectByHandle(JobHandle,
-                                       JOB_OBJECT_SET_ATTRIBUTES,
-                                       PsJobType,
-                                       PreviousMode,
-                                       (PVOID*)&Job,
-                                       NULL);
+    Status = PspReferenceJobHandle(JobHandle, JOB_OBJECT_SET_ATTRIBUTES, PreviousMode, &Job);
     if (!NT_SUCCESS(Status)) return Status;
 
     switch (JobInformationClass)

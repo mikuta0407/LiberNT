@@ -168,12 +168,6 @@ extern ULONG PspThreadNotifyRoutineCount, PspProcessNotifyRoutineCount;
 
 extern BOOLEAN PsImageNotifyEnabled;
 
-extern PKWIN32_PROCESS_CALLOUT PspW32ProcessCallout;
-
-extern PKWIN32_THREAD_CALLOUT PspW32ThreadCallout;
-
-extern PKWIN32_JOB_CALLOUT PspW32JobCallout;
-
 #define CT_THREAD_INSERTED_BIT 0x2
 
 #define CT_DISABLE_DYNAMIC_CODE_OPT_OUT_BIT 0x40000
@@ -611,13 +605,6 @@ VOID
 NTAPI
 PspInitializeJobStructures(VOID);
 
-NTSTATUS
-NTAPI
-PspInvokeW32JobCallout(
-    _In_ PEJOB Job,
-    _In_ PSW32JOBCALLOUTTYPE CalloutType,
-    _In_opt_ PVOID Data);
-
 VOID
 NTAPI
 PspRemoveProcessFromJob(
@@ -707,6 +694,10 @@ NTAPI
 PspDereferenceQuotaBlock(
     _In_opt_ PEPROCESS Process,
     _In_ PEPROCESS_QUOTA_BLOCK QuotaBlock);
+
+VOID
+NTAPI
+PsInitializeQuotaSystem(VOID);
 
 VOID
 NTAPI
