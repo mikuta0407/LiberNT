@@ -279,9 +279,7 @@ static void RunChild(PCSTR Mode, HANDLE Token, HWND Window, PCALLS ParentCalls, 
     }
     ok(!!(Code & CHILD_KEYBOARD_LL) == !Lower, "%s: WH_KEYBOARD_LL saw the key: %d\n", Mode, !!(Code & CHILD_KEYBOARD_LL));
     ok(!!(Code & CHILD_MOUSE_LL) == !Lower, "%s: WH_MOUSE_LL saw the click: %d\n", Mode, !!(Code & CHILD_MOUSE_LL));
-    todo_ros_if(!Lower)
     ok(!!(Code & CHILD_KEYBOARD) == FALSE, "%s: WH_KEYBOARD was called in the child\n", Mode);
-    todo_ros_if(!Lower)
     ok((Injected != 0) == !Lower, "%s: WH_KEYBOARD was called %ld times in the parent\n", Mode, Injected);
     ok(Code & CHILD_WINEVENT, "%s: the WinEvent hook did not see the name change\n", Mode);
     if (!OwnForeground)
