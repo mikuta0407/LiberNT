@@ -68,6 +68,7 @@ extern void func_ExplorerCommandVerb(void);
 extern void func_ExtractIconEx(void);
 extern void func_FileSystemFolder(void);
 extern void func_FileTypeName(void);
+extern void func_GenericFileTypeName(void);
 extern void func_FindExecutable(void);
 extern void func_FolderItemsEnum(void);
 extern void func_FolderReuseObserver(void);
@@ -199,7 +200,9 @@ extern void func_ShellItemZone(void);
 extern void func_SearchFolder(void);
 extern void func_RecentDocs(void);
 extern void func_RunFileDlg(void);
+extern void func_RunFileDlgHistory(void);
 extern void func_PreviewHandler(void);
+extern void func_RunFileDlgDirectory(void);
 extern void func_QuickAccessPin(void);
 extern void func_QuickAccessPins(void);
 extern void func_RunFileDlgHistorySpaces(void);
@@ -216,7 +219,9 @@ const struct test winetest_testlist[] =
     { "SearchFolder", func_SearchFolder },
     { "RecentDocs", func_RecentDocs },
     { "RunFileDlg", func_RunFileDlg },
+    { "RunFileDlgHistory", func_RunFileDlgHistory },
     { "PreviewHandler", func_PreviewHandler },
+    { "RunFileDlgDirectory", func_RunFileDlgDirectory },
     { "QuickAccessPin", func_QuickAccessPin },
     { "QuickAccessPins", func_QuickAccessPins },
     { "WindowPropertyStore", func_WindowPropertyStore },
@@ -289,6 +294,7 @@ const struct test winetest_testlist[] =
     { "ExtractIconEx", func_ExtractIconEx },
     { "FileSystemFolder", func_FileSystemFolder },
     { "FileTypeName", func_FileTypeName },
+    { "GenericFileTypeName", func_GenericFileTypeName },
     { "FindExecutable", func_FindExecutable },
     { "FolderItemsEnum", func_FolderItemsEnum },
     { "FolderReuseObserver", func_FolderReuseObserver },

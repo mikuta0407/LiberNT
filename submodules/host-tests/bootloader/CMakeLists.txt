@@ -6,6 +6,15 @@
 if(NOT CMAKE_HOST_WIN32)
     set(BOOTLOADER_TEST_ROOT ${LIBERNT_HOST_SOURCE_ROOT})
 
+    add_executable(bootloader_boot_hive t_boot_hive.c)
+    target_compile_options(bootloader_boot_hive PRIVATE
+        -std=gnu11 -fshort-wchar -g -O1 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
+        -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
+    target_link_options(bootloader_boot_hive PRIVATE -fsanitize=address,undefined)
+    target_include_directories(bootloader_boot_hive BEFORE PRIVATE hiveenv)
+    add_test(NAME bootloader.boot_hive COMMAND bootloader_boot_hive)
+    set_tests_properties(bootloader.boot_hive PROPERTIES TIMEOUT 120)
+
     set(BOOTLOADER_CMLIB ${BOOTLOADER_TEST_ROOT}/sdk/lib/cmlib)
     add_library(bootloader_test_cmlib STATIC
         ${BOOTLOADER_CMLIB}/cmbigvalue.c
@@ -90,6 +99,8 @@ host_c_test(NAME bootloader.virtual_disk SOURCE t_virtual_disk.c COMPONENT winlo
             ${LIBERNT_HOST_SOURCE_ROOT}/bootloader/uefi/uefi.c ${LIBERNT_HOST_SOURCE_ROOT}/bootloader/winload/lpb.c
             ${LIBERNT_HOST_SOURCE_ROOT}/bootloader/winload/ramdisk.c)
 host_c_test(NAME bootloader.boot_menu_logo_key SOURCE t_boot_menu_logo_key.c COMPONENT winload)
+host_c_test(NAME bootloader.image_signature SOURCE t_image_signature.c COMPONENT winload
+    SOURCES ${LIBERNT_HOST_SOURCE_ROOT}/bootloader/lib/pe.c)
 host_c_test(NAME bootloader.arm_page_tables SOURCE t_arm_page_tables.c COMPONENT winload ARCH arm)
 host_c_test(NAME bootloader.arm_acpi_place SOURCE t_arm_acpi_place.c COMPONENT winload ARCH arm)
 host_c_test(NAME bootloader.arm_par_access SOURCE t_arm_par_access.c COMPONENT winload ARCH arm)

@@ -632,15 +632,9 @@ void CicBridge::SetAssociate(
         pThreadMgr_P->Release();
         if (hr == S_OK && pAssociated)
         {
-            ITfDocumentMgr *pFocus = NULL;
-            BOOL bKeep = !IsOwnDim(pAssociated);
-            if (!bKeep && pAssociated == pDocMgr && pThreadMgr->GetFocus(&pFocus) == S_OK && pFocus)
-            {
-                bKeep = (pFocus == pDocMgr);
-                pFocus->Release();
-            }
+            BOOL bOwn = IsOwnDim(pAssociated);
             pAssociated->Release();
-            if (bKeep)
+            if (!bOwn)
                 return;
         }
     }
@@ -697,7 +691,7 @@ CicBridge::SetActiveContextAlways(TLS *pTLS, HIMC hIMC, BOOL fActive, HWND hWnd,
             return imeContext.m_hr;
 
         CicInputContext *pCicIC = imeContext.get().m_pCicIC;
-        if (!IS_IME_HKL(hKL) && !pCicIC->m_dwUnknown6_5[2] && !pCicIC->m_dwUnknown6_5[3])
+        if (!pCicIC->m_dwUnknown6_5[2] && !pCicIC->m_dwUnknown6_5[3])
             ::ImmNotifyIME(hIMC, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
     }
 

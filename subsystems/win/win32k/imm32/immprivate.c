@@ -184,11 +184,6 @@ BOOL WINAPI CtfImmAppCompatEnableIMEonProtectedCode(void)
     return FALSE;
 }
 
-LRESULT WINAPI CtfImmDispatchDefImeMessage(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam)
-{
-    return 0;
-}
-
 HKL WINAPI CtfImmGetCompatibleKeyboardLayout(HKL Layout)
 {
     return NULL;
@@ -212,6 +207,11 @@ UINT WINAPI CtfImmGetIMEFileName(WCHAR *Buffer, UINT Length)
 DWORD WINAPI CtfImmGetTMAEFlags(void)
 {
     return TMAE_FLAGS;
+}
+
+BOOL WINAPI CtfImmIsTextFrameServiceDisabled(void)
+{
+    return FALSE;
 }
 
 HRESULT WINAPI CtfImmNotify(DWORD Notification, WPARAM WParam, LPARAM LParam)

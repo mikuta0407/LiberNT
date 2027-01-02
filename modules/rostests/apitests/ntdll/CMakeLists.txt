@@ -198,6 +198,7 @@ list(APPEND SOURCE
     NtOpenKey.c
     NtOpenKeyEx.c
     NtOpenProcessToken.c
+    NtOpenTransactionManager.c
     NtOpenThreadToken.c
     NtPowerInformation.c
     NtProtectVirtualMemory.c
@@ -402,6 +403,7 @@ list(APPEND SOURCE
     RtlImageHeaders.c
     LdrVerifyImageMatchesChecksum.c
     RtlFunctionTables.c
+    GrowFunctionTable.c
     RtlRaiseException.c
     RtlVectoredHandlers.c
     RtlCriticalSectionState.c

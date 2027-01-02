@@ -28,11 +28,13 @@
 #include "lightcolors.h"
 #include "wine/debug.h"
 
-#define IPHK_PROCESSBYIME 0x0002
+
 
 void WINAPI RegisterWaitForInputIdle(void *);
 BOOL WINAPI GdiProcessSetup(void);
-BOOL WINAPI ImmProcessKey(HWND, HKL, UINT, LPARAM, DWORD);
+#define IPHK_PROCESSBYIME 0x0002
+
+DWORD WINAPI ImmProcessKey(HWND, HKL, UINT, LPARAM, DWORD);
 WINE_DECLARE_DEBUG_CHANNEL(message);
 
 HMODULE user32_module = 0;

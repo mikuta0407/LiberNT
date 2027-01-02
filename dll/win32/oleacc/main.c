@@ -33,6 +33,47 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(oleacc);
 
+#ifdef __LIBERNT__
+static HRESULT assistive_utility_unavailable(void)
+{
+    union
+    {
+        TOKEN_MANDATORY_LABEL label;
+        BYTE buffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    } integrity;
+    DWORD size, ui_access;
+    HANDLE token;
+    HRESULT hr = E_ACCESSDENIED;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return hr;
+    if ((GetTokenInformation(token, TokenUIAccess, &ui_access, sizeof(ui_access), &size) && ui_access)
+            || (GetTokenInformation(token, TokenIntegrityLevel, &integrity, sizeof(integrity), &size) &&
+                    *GetSidSubAuthority(integrity.label.Label.Sid, 0) >= SECURITY_MANDATORY_HIGH_RID))
+        hr = E_NOTIMPL;
+    CloseHandle(token);
+    return hr;
+}
+
+HRESULT WINAPI AccNotifyTouchInteraction(HWND app, HWND target, POINT point)
+{
+    if (!app || !target)
+        return E_INVALIDARG;
+
+    /* TODO: Forward authorized touch interaction notifications. */
+    return assistive_utility_unavailable();
+}
+
+HRESULT WINAPI AccSetRunningUtilityState(HWND app, DWORD mask, DWORD state)
+{
+    if (!app || !mask)
+        return E_INVALIDARG;
+
+    /* TODO: Update assistive utility state for authorized callers. */
+    return assistive_utility_unavailable();
+}
+#endif
+
 static const WCHAR lresult_atom_prefix[] = {'w','i','n','e','_','o','l','e','a','c','c',':'};
 
 #define NAVDIR_INTERNAL_HWND 10
@@ -104,6 +145,8 @@ HRESULT WINAPI CreateStdAccessibleObject( HWND hwnd, LONG idObject,
     if(!hwnd)
         return idObject == OBJID_CURSOR ? create_cursor_object(riidInterface, ppvObject) : E_FAIL;
 
+    if(idObject == OBJID_CARET)
+        return create_caret_object(hwnd, riidInterface, ppvObject);
 #endif
     switch(idObject) {
     case OBJID_CLIENT:
@@ -880,8 +923,11 @@ HRESULT WINAPI AccessibleChildren(IAccessible *container,
         hr = IEnumVARIANT_Reset(ev);
         if(SUCCEEDED(hr))
             hr = IEnumVARIANT_Skip(ev, start);
-        if(SUCCEEDED(hr))
+        if(SUCCEEDED(hr)) {
             hr = IEnumVARIANT_Next(ev, count, children, (ULONG*)children_cnt);
+            if(hr == S_OK && *children_cnt < count)
+                hr = S_FALSE;
+        }
         IEnumVARIANT_Release(ev);
         return hr;
     }
@@ -910,25 +956,43 @@ HRESULT WINAPI AccessibleChildren(IAccessible *container,
 HRESULT WINAPI CreateStdAccessibleProxyW( HWND hwnd, LPCWSTR class_name, LONG obj_id,
                                           REFIID riid, void **out )
 {
-    FIXME( "%p %s %ld %s %p: stub\n", hwnd, debugstr_w(class_name), obj_id,
+    TRACE( "%p %s %ld %s %p\n", hwnd, debugstr_w(class_name), obj_id,
            debugstr_guid(riid), out );
 
-    if (!out)
+    if (!class_name || !out)
         return E_INVALIDARG;
 
     *out = NULL;
-    return E_NOTIMPL;
+    return create_client_proxy(hwnd, class_name, riid, out);
 }
 
 HRESULT WINAPI CreateStdAccessibleProxyA( HWND hwnd, LPCSTR class_name, LONG obj_id,
                                           REFIID riid, void **out )
 {
-    FIXME( "%p %s %ld %s %p: stub\n", hwnd, debugstr_a(class_name), obj_id,
+    WCHAR *name;
+    int len;
+    HRESULT hr;
+
+    TRACE( "%p %s %ld %s %p\n", hwnd, debugstr_a(class_name), obj_id,
            debugstr_guid(riid), out );
 
-    if (!out)
+    if (!class_name || !out)
         return E_INVALIDARG;
 
     *out = NULL;
-    return E_NOTIMPL;
+    len = MultiByteToWideChar(CP_ACP, 0, class_name, -1, NULL, 0);
+    if (!len)
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    name = HeapAlloc(GetProcessHeap(), 0, len * sizeof(WCHAR));
+    if (!name)
+        return E_OUTOFMEMORY;
+
+    if (MultiByteToWideChar(CP_ACP, 0, class_name, -1, name, len))
+        hr = CreateStdAccessibleProxyW(hwnd, name, obj_id, riid, out);
+    else
+        hr = HRESULT_FROM_WIN32(GetLastError());
+
+    HeapFree(GetProcessHeap(), 0, name);
+    return hr;
 }

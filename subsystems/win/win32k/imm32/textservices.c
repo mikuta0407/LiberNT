@@ -1,271 +1,348 @@
 /*
  * PROJECT:     LiberNT Win32k
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Connect the input contexts of imm32.dll to the text services framework
- * COPYRIGHT:   Copyright 2026 LiberNT
+ * PURPOSE:     Input contexts of IMM programs served by the text services framework
+ * COPYRIGHT:   Copyright 2027 LiberNT
  */
 
 #include "imm_private.h"
+#include "textservices.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(imm);
 
-#define IMM_KEY L"Software\\Microsoft\\Windows NT\\CurrentVersion\\IMM"
-#define CTF_KEY L"Software\\Microsoft\\CTF"
-#define CTF_SHARED_KEY L"Software\\Microsoft\\CTF\\SystemShared"
-#define APP_COMPAT_NO_TEXT_SERVICES 0x100
+#define TEXT_SERVICES_MODULE L"\\msctfime.ime"
+#define TEXT_SERVICES_UI_CLASS L"MSCTFIME UI"
 
-#define THREAD_STARTED 0x1
-#define THREAD_ACTIVE 0x2
-#define THREAD_DISABLED 0x4
+/* The state of a thread, kept in its TLS slot */
+#define THREAD_SERVICES_STARTED 0x1 /* msctf has a thread manager in the thread */
+#define THREAD_SERVICES_ACTIVE 0x2  /* the input contexts of the thread are served by the module */
 
-static DWORD ThreadFlagsIndex = TLS_OUT_OF_INDEXES;
-static BOOL Available;
-static struct text_services Services;
+BOOLEAN NTAPI RtlIsThreadWithinLoaderCallout(void);
 
-static DWORD ThreadFlags(void)
+typedef struct _TEXT_SERVICES
 {
-    DWORD Error = GetLastError();
-    DWORD Flags = (DWORD)(ULONG_PTR)TlsGetValue(ThreadFlagsIndex);
+    HMODULE Module;
+    HRESULT (WINAPI *CtfImeInquireExW)(IMEINFO *, WCHAR *, DWORD, HKL);
+    HRESULT (WINAPI *CtfImeCreateThreadMgr)(void);
+    HRESULT (WINAPI *CtfImeDestroyThreadMgr)(void);
+    HRESULT (WINAPI *CtfImeCreateInputContext)(HIMC);
+    HRESULT (WINAPI *CtfImeDestroyInputContext)(HIMC);
+    HRESULT (WINAPI *CtfImeSetActiveContextAlways)(HIMC, BOOL, HWND, HKL);
+    BOOL (WINAPI *CtfImeSelectEx)(HIMC, BOOL, HKL);
+    HRESULT (WINAPI *CtfImeProcessCicHotkey)(HIMC, UINT, LPARAM);
+    LRESULT (WINAPI *CtfImeDispatchDefImeMessage)(HWND, UINT, WPARAM, LPARAM);
+    HRESULT (WINAPI *CtfImeGetGuidAtom)(HIMC, DWORD, DWORD *);
+    BOOL (WINAPI *CtfImeIsGuidMapEnable)(HIMC);
+    BOOL (WINAPI *ImeProcessKey)(HIMC, UINT, LPARAM, const BYTE *);
+    UINT (WINAPI *ImeToAsciiEx)(UINT, UINT, const BYTE *, TRANSMSGLIST *, UINT, HIMC);
+    BOOL (WINAPI *NotifyIME)(HIMC, DWORD, DWORD, DWORD);
+} TEXT_SERVICES;
 
-    SetLastError(Error);
-    return Flags;
+static TEXT_SERVICES *TextServices;
+static DWORD ThreadStateIndex = TLS_OUT_OF_INDEXES;
+
+static UINT_PTR GetThreadServices(void)
+{
+    return (UINT_PTR)TlsGetValue(ThreadStateIndex);
 }
 
-static void ChangeThreadFlags(DWORD Clear, DWORD Set)
+static void SetThreadServices(UINT_PTR Flag, BOOL Set)
 {
-    TlsSetValue(ThreadFlagsIndex, (void *)(ULONG_PTR)((ThreadFlags() & ~Clear) | Set));
+    UINT_PTR State = GetThreadServices();
+
+    TlsSetValue(ThreadStateIndex, (void *)(Set ? State | Flag : State & ~Flag));
 }
 
-static DWORD ReadSetting(HKEY Root, const WCHAR *Key, const WCHAR *Name, DWORD Default)
+BOOL TextServicesInitialize(void)
 {
-    DWORD Value, Size = sizeof(Value);
-
-    return RegGetValueW(Root, Key, Name, RRF_RT_REG_DWORD, NULL, &Value, &Size) ? Default : Value;
+    ThreadStateIndex = TlsAlloc();
+    return ThreadStateIndex != TLS_OUT_OF_INDEXES;
 }
 
-static BOOL LoadFunctions(HMODULE Module)
+void TextServicesUninitialize(void)
 {
-#define LOAD_FUNCPTR(Name)                                                    \
-    if (!(Services.Name = (void *)GetProcAddress(Module, #Name)))             \
-    {                                                                         \
-        WARN("Can't find function %s in the text services IME\n", #Name);     \
-        return FALSE;                                                         \
-    }
-
-    LOAD_FUNCPTR(CtfImeCreateThreadMgr);
-    LOAD_FUNCPTR(CtfImeDestroyThreadMgr);
-    LOAD_FUNCPTR(CtfImeCreateInputContext);
-    LOAD_FUNCPTR(CtfImeDestroyInputContext);
-    LOAD_FUNCPTR(CtfImeSetActiveContextAlways);
-    LOAD_FUNCPTR(CtfImeProcessCicHotkey);
-    LOAD_FUNCPTR(CtfImeInquireExW);
-    LOAD_FUNCPTR(CtfImeSelectEx);
-    LOAD_FUNCPTR(CtfImeEscapeEx);
-    LOAD_FUNCPTR(CtfImeGetGuidAtom);
-    LOAD_FUNCPTR(CtfImeIsGuidMapEnable);
-    LOAD_FUNCPTR(ImeConfigure);
-    LOAD_FUNCPTR(ImeProcessKey);
-    LOAD_FUNCPTR(ImeToAsciiEx);
-    LOAD_FUNCPTR(ImeSetCompositionString);
-    LOAD_FUNCPTR(NotifyIME);
-#undef LOAD_FUNCPTR
-    return TRUE;
+    TlsFree(ThreadStateIndex);
+    ThreadStateIndex = TLS_OUT_OF_INDEXES;
 }
 
-static BOOL WINAPI LoadServices(INIT_ONCE *Once, void *Parameter, void **Context)
+/* The module frees what it holds of a thread that ends, in its own notification */
+void TextServicesForgetThread(void)
 {
-    WCHAR File[MAX_PATH], Path[MAX_PATH];
-    DWORD Size = sizeof(File);
+    TlsSetValue(ThreadStateIndex, NULL);
+}
+
+BOOL TextServicesActive(void)
+{
+    return (GetThreadServices() & THREAD_SERVICES_ACTIVE) != 0;
+}
+
+static BOOL LoadEntry(HMODULE Module, const char *Name, void *Entry)
+{
+    FARPROC Function = GetProcAddress(Module, Name);
+
+    if (!Function)
+        WARN("no %s in the text service module\n", Name);
+    memcpy(Entry, &Function, sizeof(Function));
+    return Function != NULL;
+}
+
+static BOOL LoadTextServices(void)
+{
+    WCHAR Path[MAX_PATH];
+    TEXT_SERVICES *Services;
     UINT Length;
 
-    if (ReadSetting(HKEY_LOCAL_MACHINE, IMM_KEY, L"DontLoadCTFIME", 0) ||
-        !ReadSetting(HKEY_LOCAL_MACHINE, CTF_SHARED_KEY, L"CUAS", 0) ||
-        (NtCurrentTeb()->Peb->AppCompatFlags.QuadPart & APP_COMPAT_NO_TEXT_SERVICES))
-    {
+    if (TextServices)
         return TRUE;
-    }
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, IMM_KEY, L"IME File", RRF_RT_REG_SZ, NULL, File, &Size))
-        return TRUE;
+
     Length = GetSystemDirectoryW(Path, ARRAY_SIZE(Path));
-    if (!Length || Length + 1 + wcslen(File) >= ARRAY_SIZE(Path))
-        return TRUE;
-    Path[Length] = '\\';
-    wcscpy(Path + Length + 1, File);
-    if (!(Services.Module = LoadLibraryW(Path)))
+    if (!Length || Length + ARRAY_SIZE(TEXT_SERVICES_MODULE) > ARRAY_SIZE(Path))
+        return FALSE;
+    wcscpy(Path + Length, TEXT_SERVICES_MODULE);
+
+    Services = calloc(1, sizeof(*Services));
+    if (!Services)
+        return FALSE;
+    Services->Module = LoadLibraryW(Path);
+    if (!Services->Module)
     {
-        WARN("Failed to load %s\n", debugstr_w(Path));
-        return TRUE;
+        WARN("cannot load %s, error %lu\n", debugstr_w(Path), GetLastError());
+        free(Services);
+        return FALSE;
     }
-    if (!(Available = LoadFunctions(Services.Module)))
-        FreeLibrary(Services.Module);
-    return TRUE;
+
+#define LOAD_ENTRY(Name) LoadEntry(Services->Module, #Name, &Services->Name)
+    if (!LOAD_ENTRY(CtfImeInquireExW) || !LOAD_ENTRY(CtfImeCreateThreadMgr) || !LOAD_ENTRY(CtfImeDestroyThreadMgr) ||
+        !LOAD_ENTRY(CtfImeCreateInputContext) || !LOAD_ENTRY(CtfImeDestroyInputContext) ||
+        !LOAD_ENTRY(CtfImeSetActiveContextAlways) || !LOAD_ENTRY(CtfImeSelectEx) || !LOAD_ENTRY(CtfImeProcessCicHotkey) ||
+        !LOAD_ENTRY(CtfImeDispatchDefImeMessage) || !LOAD_ENTRY(CtfImeGetGuidAtom) || !LOAD_ENTRY(CtfImeIsGuidMapEnable) ||
+        !LOAD_ENTRY(ImeProcessKey) || !LOAD_ENTRY(ImeToAsciiEx) || !LOAD_ENTRY(NotifyIME) ||
+        InterlockedCompareExchangePointer((void **)&TextServices, Services, NULL) != NULL)
+    {
+        FreeLibrary(Services->Module);
+        free(Services);
+    }
+#undef LOAD_ENTRY
+    return TextServices != NULL;
 }
 
-const struct text_services *get_text_services(void)
+static BOOL HasSid(WELL_KNOWN_SID_TYPE Type)
 {
-    static INIT_ONCE Once = INIT_ONCE_STATIC_INIT;
-    DWORD Error = GetLastError();
+    BYTE Sid[SECURITY_MAX_SID_SIZE];
+    DWORD Size = sizeof(Sid);
+    BOOL Member = FALSE;
 
-    InitOnceExecuteOnce(&Once, LoadServices, NULL, NULL);
-    SetLastError(Error);
-    return Available ? &Services : NULL;
-}
-
-BOOL text_services_attach(void)
-{
-    return (ThreadFlagsIndex = TlsAlloc()) != TLS_OUT_OF_INDEXES;
-}
-
-void text_services_detach(void)
-{
-    TlsFree(ThreadFlagsIndex);
-}
-
-BOOL text_services_active(void)
-{
-    return (ThreadFlags() & THREAD_ACTIVE) != 0;
+    return CreateWellKnownSid(Type, NULL, Sid, &Size) && CheckTokenMembership(NULL, Sid, &Member) && Member;
 }
 
 static BOOL InsideLoader(void)
 {
-    return RtlIsThreadWithinLoaderCallout() ||
-           ((RTL_CRITICAL_SECTION *)NtCurrentTeb()->Peb->LoaderLock)->OwningThread ==
-           NtCurrentTeb()->ClientId.UniqueThread;
+    const TEB *Teb = NtCurrentTeb();
+    const RTL_CRITICAL_SECTION *LoaderLock = (const RTL_CRITICAL_SECTION *)Teb->Peb->LoaderLock;
+
+    return RtlIsThreadWithinLoaderCallout() || LoaderLock->OwningThread == Teb->ClientId.UniqueThread;
 }
 
-HRESULT text_services_activate(void)
-{
-    const struct text_services *Table;
-    HRESULT Result;
-
-    if ((ThreadFlags() & (THREAD_ACTIVE | THREAD_DISABLED)) || InsideLoader())
-        return S_OK;
-    if (ReadSetting(HKEY_CURRENT_USER, CTF_KEY, L"Disable Thread Input Manager", 0))
-    {
-        ChangeThreadFlags(0, THREAD_DISABLED);
-        return S_OK;
-    }
-    if (!CtfImmIsComStartedInThread() || !(Table = get_text_services()))
-        return S_OK;
-    Result = Table->CtfImeCreateThreadMgr();
-    if (Result == S_OK)
-        ChangeThreadFlags(0, THREAD_ACTIVE);
-    return Result;
-}
-
-HRESULT text_services_deactivate(void)
-{
-    HRESULT Result;
-
-    if (!text_services_active())
-        return S_OK;
-    Result = Services.CtfImeDestroyThreadMgr();
-    if (SUCCEEDED(Result))
-        ChangeThreadFlags(THREAD_ACTIVE, 0);
-    return Result;
-}
-
-BOOL WINAPI text_services_configure(HKL Layout, HWND Window, DWORD Mode, void *Data)
-{
-    return text_services_active() ? Services.ImeConfigure(Layout, Window, Mode, Data)
-                                  : ImeConfigure(Layout, Window, Mode, Data);
-}
-
-BOOL WINAPI text_services_process_key(HIMC Context, UINT Key, LPARAM LParam, const BYTE *State)
-{
-    return text_services_active() ? Services.ImeProcessKey(Context, Key, LParam, State)
-                                  : ImeProcessKey(Context, Key, LParam, (BYTE *)State);
-}
-
-UINT WINAPI text_services_to_ascii_ex(UINT Key, UINT Scan, const BYTE *State, TRANSMSGLIST *Messages, UINT Flags,
-                                      HIMC Context)
-{
-    return text_services_active() ? Services.ImeToAsciiEx(Key, Scan, State, Messages, Flags, Context)
-                                  : ImeToAsciiEx(Key, Scan, (BYTE *)State, Messages, Flags, Context);
-}
-
-BOOL WINAPI text_services_set_composition_string(HIMC Context, DWORD Index, const void *Composition,
-                                                 DWORD CompositionLength, const void *Reading, DWORD ReadingLength)
-{
-    if (text_services_active() &&
-        Services.ImeSetCompositionString(Context, Index, Composition, CompositionLength, Reading, ReadingLength))
-    {
-        return TRUE;
-    }
-    return ImeSetCompositionString(Context, Index, Composition, CompositionLength, Reading, ReadingLength);
-}
-
-BOOL WINAPI text_services_notify_ime(HIMC Context, DWORD Action, DWORD Index, DWORD Value)
-{
-    if (text_services_active())
-    {
-        if (Services.NotifyIME(Context, Action, Index, Value))
-            return TRUE;
-        if (Action != NI_COMPOSITIONSTR)
-            return FALSE;
-    }
-    return NotifyIME(Context, Action, Index, Value);
-}
-
-BOOL text_services_process_hotkey(HIMC Context, UINT Key, LPARAM LParam)
-{
-    return CtfImmIsCiceroStartedInThread() && text_services_active() &&
-           Services.CtfImeProcessCicHotkey(Context, Key, LParam);
-}
-
+/***********************************************************************
+ *      CtfImmIsCiceroEnabled (IMM32.@)
+ */
 BOOL WINAPI CtfImmIsCiceroEnabled(void)
 {
-    return get_text_services() != NULL;
+    static LONG Enabled = -1;
+    DWORD Value = 0, Size = sizeof(Value);
+
+    if (Enabled < 0)
+    {
+        RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\CTF\\SystemShared", L"CUAS", RRF_RT_REG_DWORD, NULL,
+                     &Value, &Size);
+        InterlockedExchange(&Enabled, Value != 0);
+    }
+    return Enabled;
 }
 
+/* Serve the input contexts of the thread; the result tells whether this call has started it */
+BOOL TextServicesActivate(void)
+{
+    if (TextServicesActive() || InsideLoader() || !CtfImmIsCiceroEnabled() || !CtfImmIsComStartedInThread())
+        return FALSE;
+    if (!HasSid(WinInteractiveSid) && !HasSid(WinLocalSystemSid))
+        return FALSE;
+    if (!LoadTextServices() || TextServices->CtfImeCreateThreadMgr() != S_OK)
+        return FALSE;
+
+    SetThreadServices(THREAD_SERVICES_ACTIVE, TRUE);
+    return TRUE;
+}
+
+static BOOL CALLBACK ForgetContext(HIMC Context, LPARAM Param)
+{
+    CLIENTIMC *Client = ImmLockClientImc(Context);
+
+    if (Client)
+    {
+        Client->bCtfIme = FALSE;
+        ImmUnlockClientImc(Client);
+    }
+    return TRUE;
+}
+
+/* The module leaves every input context of the thread, and none may come back to it meanwhile */
+BOOL TextServicesDeactivate(void)
+{
+    if (!TextServicesActive())
+        return FALSE;
+
+    SetThreadServices(THREAD_SERVICES_ACTIVE, FALSE);
+    TextServices->CtfImeDestroyThreadMgr();
+    ImmEnumInputContext(0, ForgetContext, 0);
+    return TRUE;
+}
+
+void TextServicesAttachContext(HIMC Context, CLIENTIMC *Client)
+{
+    if (Client->bCtfIme || !TextServicesActive() ||
+        NtUserQueryInputContext(Context, NtUserInputContextThreadId) != GetCurrentThreadId())
+        return;
+
+    /* The module locks the context, which comes here again */
+    Client->bCtfIme = TRUE;
+    if (TextServices->CtfImeCreateInputContext(Context) != S_OK)
+    {
+        Client->bCtfIme = FALSE;
+        return;
+    }
+    TextServicesSelectLayout(Context, GetKeyboardLayout(0));
+}
+
+void TextServicesDetachContext(HIMC Context, CLIENTIMC *Client)
+{
+    if (!Client->bCtfIme || !TextServicesActive())
+        return;
+
+    TextServices->CtfImeDestroyInputContext(Context);
+    Client->bCtfIme = FALSE;
+}
+
+void TextServicesSelectLayout(HIMC Context, HKL Layout)
+{
+    if (TextServicesActive())
+        TextServices->CtfImeSelectEx(Context, TRUE, Layout);
+}
+
+void TextServicesSetActiveContext(HIMC Context, BOOL Active, HWND Window)
+{
+    if (TextServicesActive())
+        TextServices->CtfImeSetActiveContextAlways(Context, Active, Window, GetKeyboardLayout(0));
+}
+
+BOOL TextServicesProcessKey(HIMC Context, UINT VirtualKey, LPARAM KeyData, const BYTE *KeyState)
+{
+    return TextServicesActive() && TextServices->ImeProcessKey(Context, VirtualKey, KeyData, KeyState);
+}
+
+BOOL TextServicesProcessHotKey(HIMC Context, UINT VirtualKey, LPARAM KeyData)
+{
+    return TextServicesActive() && CtfImmIsCiceroStartedInThread() &&
+           TextServices->CtfImeProcessCicHotkey(Context, VirtualKey, KeyData) != 0;
+}
+
+UINT TextServicesTranslateKey(HIMC Context, UINT VirtualKey, UINT ScanCode, const BYTE *KeyState, TRANSMSGLIST *Messages)
+{
+    if (!TextServicesActive())
+        return 0;
+    return TextServices->ImeToAsciiEx(VirtualKey, ScanCode, KeyState, Messages, 0, Context);
+}
+
+BOOL TextServicesNotify(HIMC Context, DWORD Action, DWORD Index, DWORD Value)
+{
+    return TextServicesActive() && TextServices->NotifyIME(Context, Action, Index, Value);
+}
+
+DWORD TextServicesProperty(HKL Layout)
+{
+    WCHAR Class[64];
+    IMEINFO Info;
+
+    memset(&Info, 0, sizeof(Info));
+    if (!TextServicesActive() || FAILED(TextServices->CtfImeInquireExW(&Info, Class, 0, Layout)))
+        return 0;
+    return Info.fdwProperty;
+}
+
+HMODULE TextServicesUiClass(const WCHAR **Class)
+{
+    if (!TextServicesActive())
+        return NULL;
+    *Class = TEXT_SERVICES_UI_CLASS;
+    return TextServices->Module;
+}
+
+/***********************************************************************
+ *      CtfImmIsCiceroStartedInThread (IMM32.@)
+ */
 BOOL WINAPI CtfImmIsCiceroStartedInThread(void)
 {
-    return (ThreadFlags() & THREAD_STARTED) != 0;
+    return (GetThreadServices() & THREAD_SERVICES_STARTED) != 0;
 }
 
+/***********************************************************************
+ *      CtfImmSetCiceroStartInThread (IMM32.@)
+ */
 void WINAPI CtfImmSetCiceroStartInThread(BOOL Started)
 {
-    ChangeThreadFlags(THREAD_STARTED, Started ? THREAD_STARTED : 0);
+    SetThreadServices(THREAD_SERVICES_STARTED, Started);
 }
 
-BOOL WINAPI CtfImmIsTextFrameServiceDisabled(void)
+/***********************************************************************
+ *      CtfImmTIMActivate (IMM32.@)
+ */
+HRESULT WINAPI TextInputActivate(HKL Layout, DWORD Flags)
 {
-    return (ThreadFlags() & THREAD_DISABLED) != 0;
+    TRACE("layout %p, flags %#lx\n", Layout, Flags);
+
+    /* TODO: the flags of a thread manager that a program asks for itself */
+    ImmStartTextServices();
+    return S_OK;
 }
 
-BOOL WINAPI ImmDisableTextFrameService(DWORD Thread)
-{
-    TRACE("thread %#lx\n", Thread);
-    return FALSE;
-}
-
+/***********************************************************************
+ *      CtfImmLastEnabledWndDestroy (IMM32.@)
+ */
 HRESULT WINAPI CtfImmLastEnabledWndDestroy(BOOL Create)
 {
-    HRESULT Result = Create ? text_services_activate() : text_services_deactivate();
-
-    if (!Create)
-        CtfImmCoUninitialize();
-    return Result;
+    if (Create)
+        ImmStartTextServices();
+    else
+        ImmStopTextServices();
+    return S_OK;
 }
 
-HRESULT WINAPI TextInputActivate(DWORD Flags, HKL Layout)
+/***********************************************************************
+ *      CtfImmDispatchDefImeMessage (IMM32.@)
+ */
+LRESULT WINAPI CtfImmDispatchDefImeMessage(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam)
 {
-    TRACE("flags %#lx, layout %p\n", Flags, Layout);
-
-    imm_coinit_thread();
-    return text_services_activate();
+    if (!TextServicesActive() || InsideLoader())
+        return 0;
+    return TextServices->CtfImeDispatchDefImeMessage(Window, Message, WParam, LParam);
 }
 
+/***********************************************************************
+ *      CtfImmGetGuidAtom (IMM32.@)
+ */
 HRESULT WINAPI CtfImmGetGuidAtom(HIMC Context, BYTE Attribute, DWORD *Atom)
 {
     if (!Atom)
         return E_FAIL;
     *Atom = 0;
-    if (!text_services_active() || IS_IME_HKL(GetKeyboardLayout(0)))
+    if (!Context || !TextServicesActive())
         return E_FAIL;
-    return Services.CtfImeGetGuidAtom(Context, Attribute, Atom);
+    return TextServices->CtfImeGetGuidAtom(Context, Attribute, Atom);
 }
 
+/***********************************************************************
+ *      CtfImmIsGuidMapEnable (IMM32.@)
+ */
 BOOL WINAPI CtfImmIsGuidMapEnable(HIMC Context)
 {
     if (!NtUserQueryInputContext(Context, NtUserInputContextThreadId))
@@ -273,5 +350,5 @@ BOOL WINAPI CtfImmIsGuidMapEnable(HIMC Context)
         SetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
-    return text_services_active() && !IS_IME_HKL(GetKeyboardLayout(0)) && Services.CtfImeIsGuidMapEnable(Context);
+    return TextServicesActive() && TextServices->CtfImeIsGuidMapEnable(Context);
 }
