@@ -236,6 +236,7 @@ float CDECL _chgsignf( float num )
 
 #ifndef __i386__
 
+#ifndef __LIBERNT__
 /*********************************************************************
  *      _fpclassf (MSVCRT.@)
  */
@@ -257,6 +258,7 @@ int CDECL _fpclassf( float num )
         return s ? _FPCLASS_NN : _FPCLASS_PN;
     }
 }
+#endif // __LIBERNT__
 
 /*********************************************************************
  *      _finitef (MSVCRT.@)
@@ -2529,6 +2531,7 @@ imaxdiv_t CDECL imaxdiv(intmax_t num, intmax_t denom)
  */
 int MSVCRT__adjust_fdiv = 0;
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *		_adj_fdiv_m16i (MSVCRT.@)
  *
@@ -2751,6 +2754,7 @@ void _safe_fprem1(void)
 {
   TRACE("(): stub\n");
 }
+#endif
 
 #ifndef __LIBERNT__
 /***********************************************************************

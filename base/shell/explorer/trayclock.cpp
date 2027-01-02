@@ -93,6 +93,7 @@ private:
     VOID UpdateWnd();
     VOID Update();
     UINT CalculateDueTime();
+    BOOL ArmTimer(UINT_PTR Id, UINT Delay);
     BOOL ResetTime();
     VOID CalibrateTimer();
     LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
@@ -414,7 +415,7 @@ WORD CTrayClockWnd::GetMinimumSize(IN BOOL Horizontal, IN OUT PSIZE pSize)
         return 0;
 
     /* Prevents the date from being cut off when the day of the week is shorter than the date. */
-    if (VisibleLines > 1 && g_TaskbarSettings.bPreferDate)
+    if (VisibleLines > 1 && g_TaskbarSettings.DateFirst)
         szMax.cx = LineSizes[CLOCKWND_FORMAT_DATE].cx;
 
     for (i = 0; i < CLOCKWND_FORMAT_COUNT; i++)
@@ -482,7 +483,7 @@ VOID CTrayClockWnd::UpdateWnd()
         if (ClockWndFormats[i].IsTime)
         {
             iRet = GetTimeFormat(LOCALE_USER_DEFAULT,
-                g_TaskbarSettings.bShowSeconds ? ClockWndFormats[i].dwFormatFlags : TIME_NOSECONDS,
+                g_TaskbarSettings.ClockSeconds ? ClockWndFormats[i].dwFormatFlags : TIME_NOSECONDS,
                 &LocalTime,
                 ClockWndFormats[i].lpFormat,
                 szLines[i],
@@ -594,6 +595,7 @@ VOID CTrayClockWnd::UpdateTooltip()
 VOID CTrayClockWnd::Update()
 {
     GetLocalTime(&LocalTime);
+    PlasmaClock_UpdateDate(LocalTime);
     UpdateWnd();
 }
 
@@ -603,50 +605,41 @@ UINT CTrayClockWnd::CalculateDueTime()
 
     GetLocalTime(&LocalTime);
     uiDueTime = 1000 - (UINT) LocalTime.wMilliseconds;
-    if (!g_TaskbarSettings.bShowSeconds)
+    if (!g_TaskbarSettings.ClockSeconds)
         uiDueTime += (59 - (UINT) LocalTime.wSecond) * 1000;
 
     return uiDueTime;
 }
 
+BOOL CTrayClockWnd::ArmTimer(UINT_PTR Id, UINT Delay)
+{
+    /* Keep the current timer available for a retry if the new one fails. */
+    if (!SetTimer(Id, Delay, NULL))
+        return FALSE;
+
+    if (IsTimerEnabled && Id != ID_TRAYCLOCK_TIMER)
+        KillTimer(ID_TRAYCLOCK_TIMER);
+    if (IsInitTimerEnabled && Id != ID_TRAYCLOCK_TIMER_INIT)
+        KillTimer(ID_TRAYCLOCK_TIMER_INIT);
+
+    IsTimerEnabled = (Id == ID_TRAYCLOCK_TIMER);
+    IsInitTimerEnabled = (Id == ID_TRAYCLOCK_TIMER_INIT);
+    return TRUE;
+}
+
 BOOL CTrayClockWnd::ResetTime()
 {
-    UINT uiDueTime;
-    BOOL Ret;
-
-    /* Disable all timers */
-    if (IsTimerEnabled)
-    {
-        KillTimer(ID_TRAYCLOCK_TIMER);
-        IsTimerEnabled = FALSE;
-    }
-    else if (IsInitTimerEnabled)
-    {
-        KillTimer(ID_TRAYCLOCK_TIMER_INIT);
-    }
-
-    uiDueTime = CalculateDueTime();
-
-    /* Set the new timer */
-    Ret = SetTimer(ID_TRAYCLOCK_TIMER_INIT, uiDueTime, NULL) != 0;
-    IsInitTimerEnabled = Ret;
-
-    return Ret;
+    return ArmTimer(ID_TRAYCLOCK_TIMER_INIT, CalculateDueTime());
 }
 
 VOID CTrayClockWnd::CalibrateTimer()
 {
     UINT uiDueTime;
-    BOOL Ret;
     UINT uiWait1, uiWait2;
-
-    /* Kill the initialization timer */
-    KillTimer(ID_TRAYCLOCK_TIMER_INIT);
-    IsInitTimerEnabled = FALSE;
 
     uiDueTime = CalculateDueTime();
 
-    if (g_TaskbarSettings.bShowSeconds)
+    if (g_TaskbarSettings.ClockSeconds)
     {
         uiWait1 = 1000 - 200;
         uiWait2 = 1000;
@@ -662,8 +655,7 @@ VOID CTrayClockWnd::CalibrateTimer()
         /* The update of the clock will be up to 200 ms late, but that's
             acceptable. We're going to setup a timer that fires depending
             uiWait2. */
-        Ret = SetTimer(ID_TRAYCLOCK_TIMER, uiWait2, NULL) != 0;
-        IsTimerEnabled = Ret;
+        ArmTimer(ID_TRAYCLOCK_TIMER, uiWait2);
     }
     else
     {
@@ -734,7 +726,7 @@ LRESULT CTrayClockWnd::OnPaint(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bH
         if (VisibleLines == 2)
         {
             /* Display either time and weekday (by default), or time and date (opt-in) */
-            UINT SecondLine = (g_TaskbarSettings.bPreferDate || IsThemeActive())
+            UINT SecondLine = (g_TaskbarSettings.DateFirst || IsThemeActive())
                               ? CLOCKWND_FORMAT_DATE : CLOCKWND_FORMAT_DAY;
             PaintLine(hDC, &rcClient, 0, CLOCKWND_FORMAT_TIME);
             PaintLine(hDC, &rcClient, SecondLine, SecondLine);
@@ -913,11 +905,10 @@ LRESULT CTrayClockWnd::OnTimer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bH
     switch (wParam)
     {
     case ID_TRAYCLOCK_TIMER:
-        Update();
-        break;
-
     case ID_TRAYCLOCK_TIMER_INIT:
-        CalibrateTimer();
+        /* A tick posted before the hidden clock killed its timer must not arm it again */
+        if (!GetHideClock())
+            CalibrateTimer();
         break;
     }
     return TRUE;
@@ -1003,9 +994,9 @@ LRESULT CTrayClockWnd::OnTaskbarSettingsChanged(UINT uMsg, WPARAM wParam, LPARAM
     BOOL bHideClock = GetHideClock();
     TaskbarSettings* newSettings = (TaskbarSettings*)lParam;
 
-    if (newSettings->sr.HideClock != !IsWindowVisible())
+    if (newSettings->Placement.NoClock != !IsWindowVisible())
     {
-        g_TaskbarSettings.sr.HideClock = newSettings->sr.HideClock;
+        g_TaskbarSettings.Placement.NoClock = newSettings->Placement.NoClock;
         bHideClock = GetHideClock();
         ShowWindow(bHideClock ? SW_HIDE : SW_SHOW);
         bRealign = TRUE;
@@ -1030,9 +1021,9 @@ LRESULT CTrayClockWnd::OnTaskbarSettingsChanged(UINT uMsg, WPARAM wParam, LPARAM
         }
     }
 
-    if (newSettings->bShowSeconds != g_TaskbarSettings.bShowSeconds)
+    if (newSettings->ClockSeconds != g_TaskbarSettings.ClockSeconds)
     {
-        g_TaskbarSettings.bShowSeconds = newSettings->bShowSeconds;
+        g_TaskbarSettings.ClockSeconds = newSettings->ClockSeconds;
         if (!bHideClock)
         {
             bRealign = TRUE;
@@ -1040,9 +1031,9 @@ LRESULT CTrayClockWnd::OnTaskbarSettingsChanged(UINT uMsg, WPARAM wParam, LPARAM
         }
     }
 
-    if (newSettings->bPreferDate != g_TaskbarSettings.bPreferDate)
+    if (newSettings->DateFirst != g_TaskbarSettings.DateFirst)
     {
-        g_TaskbarSettings.bPreferDate = newSettings->bPreferDate;
+        g_TaskbarSettings.DateFirst = newSettings->DateFirst;
         bRealign = TRUE;
     }
 

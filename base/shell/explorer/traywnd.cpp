@@ -18,7 +18,6 @@
 #include <dwmapi.h>
 #include <libernt/dwmframe.h>
 #include <libernt/shelltoast.h>
-#include <libernt/windowrefit.h>
 
 HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMenu);
 
@@ -72,6 +71,8 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define IDHK_ACCESSIBILITY 0x20c
 #define IDHK_SCREENSHOT 0x20d
 #define IDHK_QUICK_LINKS 0x20e
+#define IDHK_CAPTURE_REGION 0x20f
+#define IDHK_CAPTURE_RECORD 0x210
 
 enum { NONE, TILED, CASCADED } g_Arrangement = NONE;
 
@@ -967,7 +968,7 @@ public:
 
     HWND Open(HWND hwndTray)
     {
-        DWORD ExStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (g_TaskbarSettings.sr.AlwaysOnTop ? WS_EX_TOPMOST : 0);
+        DWORD ExStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (g_TaskbarSettings.Placement.StaysOnTop ? WS_EX_TOPMOST : 0);
         RECT rcPanel = { 0, 0, 0, 0 };
 
         ATLASSERT(::IsWindow(hwndTray));
@@ -1068,6 +1069,7 @@ class CSecondaryTrayWindow :
     UINT m_HideState;
     LONG m_HideOffset;
     BOOL m_bAutoHide;
+    BOOL m_bLowered;
 
     BOOL IsEdgeHorizontal() const
     {
@@ -1544,15 +1546,17 @@ class CSecondaryTrayWindow :
     {
         MONITORINFO mi = { sizeof(mi) };
         RECT rcWork = m_rcMonitor;
-
         RECT rcBand;
 
+        /* The display changed: its work area keeps the room, and the update that follows places the taskbar */
+        if (!GetMonitorInfoW(MonitorFromRect(&m_rcMonitor, MONITOR_DEFAULTTONULL), &mi) || !EqualRect(&mi.rcMonitor, &m_rcMonitor))
+            return;
         if (bReserve && !m_bAutoHide)
         {
             BandRect(&rcBand);
             SubtractRect(&rcWork, &m_rcMonitor, &rcBand);
         }
-        if (GetMonitorInfoW(MonitorFromRect(&m_rcMonitor, MONITOR_DEFAULTTONULL), &mi) && EqualRect(&mi.rcWork, &rcWork))
+        if (EqualRect(&mi.rcWork, &rcWork))
             return;
         SystemParametersInfoW(SPI_SETWORKAREA, 0, &rcWork, SPIF_SENDCHANGE);
     }
@@ -1575,7 +1579,8 @@ public:
           m_Edge(ABE_BOTTOM),
           m_HideState(AUTOHIDE_SHOWN),
           m_HideOffset(0),
-          m_bAutoHide(FALSE)
+          m_bAutoHide(FALSE),
+          m_bLowered(FALSE)
     {
         SetRectEmpty(&m_rcMonitor);
         ZeroMemory(&m_Layout, sizeof(m_Layout));
@@ -1584,7 +1589,7 @@ public:
 
     HRESULT Initialize(ITrayWindow *Primary, const RECT *prcMonitor, DWORD Edge, LONG Thickness)
     {
-        DWORD ExStyle = WS_EX_TOOLWINDOW | (g_TaskbarSettings.sr.AlwaysOnTop ? WS_EX_TOPMOST : 0);
+        DWORD ExStyle = WS_EX_TOOLWINDOW | (g_TaskbarSettings.Placement.StaysOnTop ? WS_EX_TOPMOST : 0);
 
         ATLASSERT(Primary != NULL);
         ATLASSERT(Edge <= ABE_BOTTOM);
@@ -1642,12 +1647,12 @@ public:
 
     VOID Follow(const TaskbarSettings *Settings)
     {
-        BOOL bAutoHide = Settings->sr.AutoHide, bTopMost = (GetExStyle() & WS_EX_TOPMOST) != 0;
+        BOOL bAutoHide = Settings->Placement.HidesItself, bTopMost = (GetExStyle() & WS_EX_TOPMOST) != 0;
 
         ATLASSERT(m_hWnd != NULL);
-        if (bTopMost != !!Settings->sr.AlwaysOnTop)
+        if (!m_bLowered && bTopMost != !!Settings->Placement.StaysOnTop)
         {
-            SetWindowPos(Settings->sr.AlwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+            SetWindowPos(Settings->Placement.StaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                          SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
         }
         if (m_bAutoHide != bAutoHide)
@@ -1663,6 +1668,20 @@ public:
             Place();
         }
         SetWorkArea(TRUE);
+    }
+
+    LRESULT OnSetZOrder(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        const UINT Flags = SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        HWND hwndAfter = (HWND)wParam;
+        BOOL bMoved = SetWindowPos(hwndAfter, 0, 0, 0, 0, Flags);
+
+        m_bLowered = hwndAfter == HWND_BOTTOM;
+        if (m_bLowered)
+            hwndAfter = GetWindow(GW_HWNDPREV);
+        if (m_ClockPanel.m_hWnd != NULL && hwndAfter != m_ClockPanel.m_hWnd)
+            m_ClockPanel.SetWindowPos(hwndAfter, 0, 0, 0, 0, Flags);
+        return bMoved;
     }
 
     VOID RefreshTaskPlaces()
@@ -1932,6 +1951,7 @@ public:
         MESSAGE_HANDLER(WM_NOTIFY, OnNotify)
         MESSAGE_HANDLER(WM_TIMECHANGE, OnForwardToChildren)
         MESSAGE_HANDLER(TWM_SETTINGSCHANGED, OnForwardToChildren)
+        MESSAGE_HANDLER(TWM_SETZORDER, OnSetZOrder)
         MESSAGE_HANDLER(TWM_OPENSTARTMENU, OnOpenStartMenu)
         MESSAGE_HANDLER(TWM_GETDOCKCELL, OnGetDockCell)
         MESSAGE_HANDLER(TWM_DOCKCONTENTCHANGED, OnDockContentChanged)
@@ -1962,7 +1982,7 @@ public:
     HWND Open()
     {
         DWORD ExStyle = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
-                        (g_TaskbarSettings.sr.AlwaysOnTop ? WS_EX_TOPMOST : 0);
+                        (g_TaskbarSettings.Placement.StaysOnTop ? WS_EX_TOPMOST : 0);
         RECT rcGlass = { 0, 0, 0, 0 };
 
         ATLASSERT(m_hWnd == NULL);
@@ -2067,7 +2087,7 @@ public:
     HWND Open()
     {
         DWORD ExStyle = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
-                        (g_TaskbarSettings.sr.AlwaysOnTop ? WS_EX_TOPMOST : 0);
+                        (g_TaskbarSettings.Placement.StaysOnTop ? WS_EX_TOPMOST : 0);
         DWM_BLURBEHIND Blur = { DWM_BB_ENABLE | DWM_BB_BLURREGION, TRUE, NULL, FALSE };
         RECT rcScrim = { 0, 0, 0, 0 };
 
@@ -2490,7 +2510,7 @@ public:
     {
         ShellExecute(hWndOwner,
                      TEXT("open"),
-                     TEXT("taskmgr11.exe"),
+                     TEXT("taskmgr.exe"),
                      NULL,
                      NULL,
                      SW_SHOWNORMAL);
@@ -2527,7 +2547,7 @@ public:
             WCHAR Path[MAX_PATH];
             const UINT Length = GetSystemDirectoryW(Path, ARRAYSIZE(Path));
             if (!Length || Length >= ARRAYSIZE(Path) ||
-                !PathAppendW(Path, L"taskmgr11.exe") ||
+                !PathAppendW(Path, L"taskmgr.exe") ||
                 reinterpret_cast<INT_PTR>(ShellExecuteW(m_hWnd, L"open", Path, NULL, NULL, SW_SHOWNORMAL)) <= 32)
             {
                 OpenTaskManager(m_hWnd);
@@ -2713,6 +2733,12 @@ public:
             break;
         case IDHK_SCREENSHOT:
             TrayScreenshot_Capture();
+            break;
+        case IDHK_CAPTURE_REGION:
+            ShellExecuteW(NULL, NULL, L"capture.exe", L"/region", NULL, SW_SHOWNORMAL);
+            break;
+        case IDHK_CAPTURE_RECORD:
+            ShellExecuteW(NULL, NULL, L"capture.exe", L"/record", NULL, SW_SHOWNORMAL);
             break;
         case IDHK_QUICK_LINKS:
             ShowQuickLinks(NULL);
@@ -3405,7 +3431,7 @@ GetPrimaryScreenRect:
 
             m_Monitor = m_DraggingMonitor;
             m_Position = m_DraggingPosition;
-            g_TaskbarSettings.sr.Position = m_Position;
+            g_TaskbarSettings.Placement.Position = m_Position;
             g_TaskbarSettings.Save();
             IsDragging = FALSE;
 
@@ -3581,17 +3607,6 @@ ChangePos:
 #endif
     }
 
-    /* The window's own thread places it, after the moves of its display that it has not seen yet */
-    static BOOL CALLBACK RefitZoomedProc(HWND hwnd, LPARAM lParam)
-    {
-        DWORD Style = (DWORD)::GetWindowLongPtrW(hwnd, GWL_STYLE);
-
-        if (::IsWindowVisible(hwnd) && ::IsZoomed(hwnd) && !::IsIconic(hwnd) &&
-            (Style & (WS_CAPTION | WS_MAXIMIZEBOX)) == (WS_CAPTION | WS_MAXIMIZEBOX))
-            NtUserCallHwnd(hwnd, ROS_REFIT_MAXIMIZED);
-        return TRUE;
-    }
-
     VOID SetMonitorWorkArea(HMONITOR hMonitor, LPCRECT prcWorkArea)
     {
         MONITORINFO mi = { sizeof(mi) };
@@ -3600,8 +3615,6 @@ ChangePos:
         if (bKnown && EqualRect(&mi.rcWork, prcWorkArea))
             return;
 
-        if (bKnown && SystemParametersInfoW(SPI_SETWORKAREA, 1, (PVOID)prcWorkArea, 0))
-            EnumWindows(RefitZoomedProc, 0);
         SystemParametersInfoW(SPI_SETWORKAREA,
                               1,
                               (PVOID)prcWorkArea,
@@ -3705,7 +3718,7 @@ ChangePos:
         }
 
         INT Height = StartSize.cy - GetSystemMetrics(SM_CYEDGE);
-        if (!g_TaskbarSettings.bLock)
+        if (!g_TaskbarSettings.Locked)
             Height += GetSystemMetrics(SM_CYSIZEFRAME);
         return Height;
     }
@@ -3759,7 +3772,7 @@ ChangePos:
         }
 
         CheckTrayWndPosition();
-        g_TaskbarSettings.sr.Size.cy = m_TraySize.cy;
+        g_TaskbarSettings.Placement.Size.cy = m_TraySize.cy;
         g_TaskbarSettings.Save();
         return 0;
     }
@@ -3776,11 +3789,11 @@ ChangePos:
         DlgFrameSize.cx = GetSystemMetrics(SM_CXDLGFRAME);
         DlgFrameSize.cy = GetSystemMetrics(SM_CYDLGFRAME);
 
-        m_Position = g_TaskbarSettings.sr.Position;
-        rcScreen = g_TaskbarSettings.sr.Rect;
+        m_Position = g_TaskbarSettings.Placement.Position;
+        rcScreen = g_TaskbarSettings.Placement.Bounds;
         GetScreenRectFromRect(&rcScreen, MONITOR_DEFAULTTONEAREST);
 
-        if (!g_TaskbarSettings.sr.Size.cx || !g_TaskbarSettings.sr.Size.cy)
+        if (!g_TaskbarSettings.Placement.Size.cx || !g_TaskbarSettings.Placement.Size.cy)
         {
             /* Use the minimum size of the taskbar, we'll use the start
                button as a minimum for now. Make sure we calculate the
@@ -3789,13 +3802,13 @@ ChangePos:
                the start button and bands are not stuck to the screen border. */
             if(!m_Theme)
             {
-                g_TaskbarSettings.sr.Size.cx = StartBtnSize.cx + (2 * (EdgeSize.cx + DlgFrameSize.cx));
-                g_TaskbarSettings.sr.Size.cy = GetDefaultTrayHeight();
+                g_TaskbarSettings.Placement.Size.cx = StartBtnSize.cx + (2 * (EdgeSize.cx + DlgFrameSize.cx));
+                g_TaskbarSettings.Placement.Size.cy = GetDefaultTrayHeight();
             }
             else
             {
-                g_TaskbarSettings.sr.Size.cx = StartBtnSize.cx - EdgeSize.cx;
-                g_TaskbarSettings.sr.Size.cy = GetDefaultTrayHeight();
+                g_TaskbarSettings.Placement.Size.cx = StartBtnSize.cx - EdgeSize.cx;
+                g_TaskbarSettings.Placement.Size.cy = GetDefaultTrayHeight();
             }
         }
         /* Determine a minimum tray window rectangle. The "client" height is
@@ -3815,10 +3828,10 @@ ChangePos:
             WndSize.cy = StartBtnSize.cy - EdgeSize.cy;
         }
 
-        if (WndSize.cx < g_TaskbarSettings.sr.Size.cx)
-            WndSize.cx = g_TaskbarSettings.sr.Size.cx;
-        if (WndSize.cy < g_TaskbarSettings.sr.Size.cy)
-            WndSize.cy = g_TaskbarSettings.sr.Size.cy;
+        if (WndSize.cx < g_TaskbarSettings.Placement.Size.cx)
+            WndSize.cx = g_TaskbarSettings.Placement.Size.cx;
+        if (WndSize.cy < g_TaskbarSettings.Placement.Size.cy)
+            WndSize.cy = g_TaskbarSettings.Placement.Size.cy;
 
         /* Save the calculated size */
         m_TraySize = WndSize;
@@ -4060,7 +4073,7 @@ ChangePos:
     {
         HWND hwndDesk = m_pShowDesktopButton ? m_pShowDesktopButton->m_hWnd : NULL;
         INT Band = TrayPanelHeight(), Box = DockScale(48), PadX = DockScale(8);
-        INT PadY = DockScale(6), Right = DockScale(12), Peek = g_TaskbarSettings.bShowDesktopButton ? DockScale(12) : 0;
+        INT PadY = DockScale(6), Right = DockScale(12), Peek = g_TaskbarSettings.DesktopButton ? DockScale(12) : 0;
         INT Top, Width, Edge = m_TrayLeft ? Right : 0;
         SIZE Content = { 0, Box - 2 * PadY };
         RECT rcScreen = m_TrayRects[m_Position], rcBox, rcPeek;
@@ -5058,7 +5071,7 @@ ChangePos:
         }
 
         DWORD dwExStyle = WS_EX_TOOLWINDOW;
-        if (g_TaskbarSettings.sr.AlwaysOnTop)
+        if (g_TaskbarSettings.Placement.StaysOnTop)
             dwExStyle |= WS_EX_TOPMOST;
 
         DWORD dwStyle = WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
@@ -5115,18 +5128,18 @@ ChangePos:
 
     BOOL STDMETHODCALLTYPE Lock(IN BOOL bLock) override
     {
-        BOOL bPrevLock = g_TaskbarSettings.bLock;
+        BOOL bPrevLock = g_TaskbarSettings.Locked;
 
         if (bLock && !bPrevLock)
         {
-            g_TaskbarSettings.bLock = bLock;
+            g_TaskbarSettings.Locked = bLock;
 
             if (m_TrayBandSite != NULL)
             {
                 if (!SUCCEEDED(m_TrayBandSite->Lock(bLock)))
                 {
                     /* Reset?? */
-                    g_TaskbarSettings.bLock = bPrevLock;
+                    g_TaskbarSettings.Locked = bPrevLock;
                     return bPrevLock;
                 }
             }
@@ -5282,7 +5295,7 @@ ChangePos:
         }
 
         /* Set the initial lock state in the band site */
-        m_TrayBandSite->Lock(g_TaskbarSettings.bLock);
+        m_TrayBandSite->Lock(g_TaskbarSettings.Locked);
 
         static const UINT winkeys[] =
         {
@@ -5302,6 +5315,8 @@ ChangePos:
             MAKELONG(IDHK_SETTINGS,       MAKEWORD('I', MOD_WIN)),
             MAKELONG(IDHK_ACCESSIBILITY,  MAKEWORD('U', MOD_WIN)),
             MAKELONG(IDHK_SCREENSHOT,     MAKEWORD(VK_SNAPSHOT, MOD_WIN)),
+            MAKELONG(IDHK_CAPTURE_REGION, MAKEWORD('S', MOD_WIN|MOD_SHIFT)),
+            MAKELONG(IDHK_CAPTURE_RECORD, MAKEWORD('R', MOD_WIN|MOD_SHIFT)),
             MAKELONG(IDHK_QUICK_LINKS,    MAKEWORD('X', MOD_WIN)),
         };
         static const UINT taskmods[] =
@@ -5608,9 +5623,6 @@ ChangePos:
             CheckTrayWndPosition();
 
             UpdateSecondaryTrays();
-
-            /* The windows were placed while the work areas were changing */
-            EnumWindows(RefitZoomedProc, 0);
         } while (m_DisplayChangePending);
         m_DisplayChanging = FALSE;
         return TRUE;
@@ -5650,7 +5662,7 @@ ChangePos:
         DefWindowProc(uMsg, wParam, lParam);
         bHandled = TRUE;
 
-        if (!m_Theme || g_TaskbarSettings.bLock)
+        if (!m_Theme || g_TaskbarSettings.Locked)
         {
             DrawShowDesktopButton(); // We have to draw non-client area
             return 0;
@@ -5684,7 +5696,7 @@ ChangePos:
         RECT rcClient;
         POINT pt;
 
-        if (g_TaskbarSettings.bLock)
+        if (g_TaskbarSettings.Locked)
         {
             /* The user may not be able to resize the tray window.
             Pretend like the window is not sizeable when the user
@@ -5744,7 +5756,7 @@ ChangePos:
         need to be able to move the window in case the user wants to
         drag the tray window to another position or in case the user
         wants to resize the tray window. */
-        if (!g_TaskbarSettings.bLock && GetCursorPos(&ptCursor))
+        if (!g_TaskbarSettings.Locked && GetCursorPos(&ptCursor))
         {
             IsDragging = TRUE;
             m_DraggingPosition = GetDraggingRectFromPt(ptCursor, pRect, &m_DraggingMonitor);
@@ -5760,7 +5772,7 @@ ChangePos:
     {
         PRECT pRect = (PRECT) lParam;
 
-        if (!g_TaskbarSettings.bLock)
+        if (!g_TaskbarSettings.Locked)
         {
             FitToRebar(pRect);
         }
@@ -5807,7 +5819,7 @@ ChangePos:
     {
         InSizeMove = TRUE;
         IsDragging = FALSE;
-        if (!g_TaskbarSettings.bLock)
+        if (!g_TaskbarSettings.Locked)
         {
             /* Remove the clipping on multi monitor systems while dragging around */
             ApplyClipping(FALSE);
@@ -5819,7 +5831,7 @@ ChangePos:
     LRESULT OnExitSizeMove(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         InSizeMove = FALSE;
-        if (!g_TaskbarSettings.bLock)
+        if (!g_TaskbarSettings.Locked)
         {
             FitToRebar(&m_TrayRects[m_Position]);
 
@@ -6478,7 +6490,7 @@ HandleTrayContextMenu:
     {
         RECT *rc = NULL;
         /* Ignore WM_NCCALCSIZE if we are not themed or locked */
-        if(!m_Theme || g_TaskbarSettings.bLock)
+        if(!m_Theme || g_TaskbarSettings.Locked)
         {
             bHandled = FALSE;
             return 0;
@@ -6628,13 +6640,13 @@ HandleTrayContextMenu:
         ::SendMessageW(m_TrayNotify, uMsg, wParam, lParam);
 
         /* Toggle autohide */
-        SetAutoHideState(newSettings->sr.AutoHide);
+        SetAutoHideState(newSettings->Placement.HidesItself);
 
         /* Toggle lock state */
-        Lock(newSettings->bLock);
+        Lock(newSettings->Locked);
 
         /* Toggle OnTop state */
-        UpdateAlwaysOnTop(newSettings->sr.AlwaysOnTop);
+        UpdateAlwaysOnTop(newSettings->Placement.StaysOnTop);
 
         /* Adjust taskbar size */
         CheckTrayWndPosition();
@@ -6847,9 +6859,9 @@ protected:
     // TODO: find when a fullscreen app is in the foreground and send FULLSCREENAPP notifications
     // TODO: multiple monitor support
 
-    BOOL IsAutoHideState() const override { return g_TaskbarSettings.sr.AutoHide; }
+    BOOL IsAutoHideState() const override { return g_TaskbarSettings.Placement.HidesItself; }
     BOOL IsHidingState() const override { return m_AutoHideState == AUTOHIDE_HIDING; }
-    BOOL IsAlwaysOnTop() const override { return g_TaskbarSettings.sr.AlwaysOnTop; }
+    BOOL IsAlwaysOnTop() const override { return g_TaskbarSettings.Placement.StaysOnTop; }
     HMONITOR& GetMonitor() override { return m_Monitor; }
     HMONITOR& GetPreviousMonitor() override { return m_PreviousMonitor; }
     INT GetPosition() const override { return m_Position; }
@@ -6859,7 +6871,7 @@ protected:
 
     void SetAutoHideState(_In_ BOOL bAutoHide) override
     {
-        g_TaskbarSettings.sr.AutoHide = bAutoHide;
+        g_TaskbarSettings.Placement.HidesItself = bAutoHide;
         ZeroMemory(&m_AutoHideOffset, sizeof(m_AutoHideOffset));
 
         m_AutoHideState = AUTOHIDE_SHOWN;
@@ -6872,7 +6884,7 @@ protected:
 
     void UpdateAlwaysOnTop(_In_ BOOL bAlwaysOnTop) override
     {
-        g_TaskbarSettings.sr.AlwaysOnTop = bAlwaysOnTop;
+        g_TaskbarSettings.Placement.StaysOnTop = bAlwaysOnTop;
         HWND hwndInsertAfter = (bAlwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST);
         SetWindowPos(hwndInsertAfter, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
         if (m_TrayPanel.m_hWnd)
