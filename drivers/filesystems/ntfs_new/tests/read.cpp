@@ -376,7 +376,7 @@ static BOOLEAN FsRtlCheckLockForReadAccess(PFILE_LOCK, PIRP) { return !RangeLock
 static void RtlZeroMemory(void *Buffer, SIZE_T Length) { std::memset(Buffer, 0, Length); }
 static void RtlCopyMemory(void *Dest, const void *Source, SIZE_T Length) { std::memcpy(Dest, Source, Length); }
 static void CcInitializeCacheMap(PFILE_OBJECT, PCC_FILE_SIZES, BOOLEAN, CACHE_MANAGER_CALLBACKS*, void*) {}
-static void CcSetFileSizes(PFILE_OBJECT, PCC_FILE_SIZES) {}
+static NTSTATUS CcSetFileSizesEx(PFILE_OBJECT, PCC_FILE_SIZES) { return STATUS_SUCCESS; }
 static void CcSetReadAheadGranularity(PFILE_OBJECT, ULONG) {}
 static void CcFlushCache(SECTION_OBJECT_POINTERS*, PLARGE_INTEGER, ULONG, PIO_STATUS_BLOCK IoStatus)
 {
