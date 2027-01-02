@@ -120,7 +120,7 @@ PspInitializeProcessSecurity(
     Status = SeSubProcessToken(Parented,
                                &Token,
                                TRUE,
-                               MmGetSessionId(PsGetCurrentProcess()));
+                               MmGetNewProcessSessionId());
     PsDereferencePrimaryToken(Parented);
 
     if (!NT_SUCCESS(Status)) return Status;
@@ -772,18 +772,8 @@ NtOpenProcessTokenEx(
 
     PAGED_CODE();
 
-    if (PreviousMode != KernelMode)
-    {
-        _SEH2_TRY
-        {
-            ProbeForWriteHandle(TokenHandle);
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            _SEH2_YIELD(return _SEH2_GetExceptionCode());
-        }
-        _SEH2_END;
-    }
+    Status = ExProbeOutput(PreviousMode, TokenHandle);
+    if (!NT_SUCCESS(Status)) return Status;
 
     Status = PsOpenTokenOfProcess(ProcessHandle, &Token);
     if (!NT_SUCCESS(Status)) return Status;

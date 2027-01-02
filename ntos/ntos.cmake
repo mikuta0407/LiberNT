@@ -25,22 +25,18 @@ endif()
 if(ARCH STREQUAL "arm" OR ARCH STREQUAL "arm64")
     # The HAL is part of the kernel.
     add_definitions(-D_NTHALDLL_)
-endif()
-
-if(ARCH STREQUAL "arm" OR ARCH STREQUAL "arm64")
+    set(_hal_generic_dir ${LIBERNT_SOURCE_DIR}/ntos/hal/generic)
     set(_arm_hal_common_dir ${LIBERNT_SOURCE_DIR}/ntos/hal/armcommon)
     set(_arm_hal_arch_dir ${LIBERNT_SOURCE_DIR}/ntos/hal/${ARCH})
     set(_arm_hal_sources
         ${LIBERNT_SOURCE_DIR}/hal/arch/common/acpi/halacpi.c
         ${LIBERNT_SOURCE_DIR}/hal/arch/common/acpi/halpnpdd.c
-        ${LIBERNT_SOURCE_DIR}/hal/arch/common/acpi/tables.c
         ${LIBERNT_SOURCE_DIR}/hal/arch/common/acpi/acpival.c
         ${LIBERNT_SOURCE_DIR}/hal/arch/common/acpi/acpifault.c
         ${LIBERNT_SOURCE_DIR}/hal/arch/common/generic/display.c
         ${LIBERNT_SOURCE_DIR}/hal/arch/common/generic/efi.c
         ${LIBERNT_SOURCE_DIR}/hal/arch/common/generic/fdtpnp.c
         ${LIBERNT_SOURCE_DIR}/hal/arch/common/generic/inttarget.c
-        ${LIBERNT_SOURCE_DIR}/hal/arch/common/generic/memory.c
         ${LIBERNT_SOURCE_DIR}/hal/arch/common/generic/misc.c
         ${LIBERNT_SOURCE_DIR}/hal/arch/common/generic/secondary.c
         ${LIBERNT_SOURCE_DIR}/hal/arch/common/generic/sysinfo_stubs.c
@@ -55,7 +51,6 @@ if(ARCH STREQUAL "arm" OR ARCH STREQUAL "arm64")
         ${_arm_hal_common_dir}/timer.c
         ${_arm_hal_common_dir}/devtree.c
         ${_arm_hal_common_dir}/smp.c
-        ${_arm_hal_arch_dir}/firmware.c
         ${_arm_hal_arch_dir}/psci.c
         ${_arm_hal_arch_dir}/start.c
         ${_arm_hal_common_dir}/kernstubs.c
@@ -65,7 +60,17 @@ if(ARCH STREQUAL "arm" OR ARCH STREQUAL "arm64")
         ${_arm_hal_common_dir}/gic/gic_redist.c
         ${_arm_hal_common_dir}/gic/gicv2.c
         ${_arm_hal_common_dir}/gic/gicv3.c
-        ${_arm_hal_common_dir}/pciconfig.c)
+        ${_hal_generic_dir}/acpi/phase0.c
+        ${_hal_generic_dir}/acpi/tables.c
+        ${_hal_generic_dir}/pci/roots.c
+        ${_hal_generic_dir}/pci/names.c
+        ${_hal_generic_dir}/pci/ecam.c
+        ${_hal_generic_dir}/pci/pciconfig.c)
+    if(ARCH STREQUAL "arm")
+        list(APPEND _arm_hal_sources ${_arm_hal_arch_dir}/firmware.c)
+    else()
+        list(APPEND _arm_hal_sources ${_hal_generic_dir}/firmware.c)
+    endif()
     set_property(SOURCE ${_arm_hal_sources} PROPERTY SKIP_PRECOMPILE_HEADERS ON)
     set_property(SOURCE ${_arm_hal_sources} APPEND PROPERTY COMPILE_DEFINITIONS _NTHAL_)
     set_property(SOURCE ${_arm_hal_sources} APPEND PROPERTY INCLUDE_DIRECTORIES
@@ -75,9 +80,44 @@ if(ARCH STREQUAL "arm" OR ARCH STREQUAL "arm64")
         ${_arm_hal_common_dir}/gic
         ${LIBERNT_SOURCE_DIR}/hal/arch/common/include
         ${LIBERNT_BINARY_DIR}/hal/arch/common)
-    set_source_files_properties(${_arm_hal_common_dir}/acpi/halacpi.c PROPERTIES
+    list(APPEND _arm_hal_sources ${_hal_generic_dir}/memory.c)
+    set_source_files_properties(${_hal_generic_dir}/pci/names.c PROPERTIES
         OBJECT_DEPENDS "${LIBERNT_BINARY_DIR}/hal/arch/common/pci_classes.h;${LIBERNT_BINARY_DIR}/hal/arch/common/pci_vendors.h")
 endif()
+
+set(_bus_sources
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/aml.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/acpi.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/osc.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/acpievent.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/acpiids.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/ec.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/event.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/firmres.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/choices.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/assign.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/links.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/regmap.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/serial.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/sleep.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/slot.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/thermal.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/wake.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/eval.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/bus.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/devtext.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/message.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/pci.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/pcicap.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/pcifunc.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/pciids.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/pcirange.c
+    ${LIBERNT_SOURCE_DIR}/ntos/bus/pciwindow.c)
+if(NOT _arm_hal_sources)
+    list(APPEND _bus_sources ${LIBERNT_SOURCE_DIR}/ntos/bus/dispatchtables.c)
+endif()
+set_source_files_properties(${_bus_sources} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+list(APPEND SOURCE ${_bus_sources})
 
 list(APPEND SOURCE
     ${LIBERNT_SOURCE_DIR}/ntos/config/cmboot.c
@@ -132,6 +172,7 @@ list(APPEND SOURCE
     ${LIBERNT_SOURCE_DIR}/ntos/ex/exintrinsics.c
     ${LIBERNT_SOURCE_DIR}/ntos/ex/exlocale.c
     ${LIBERNT_SOURCE_DIR}/ntos/ex/exlookaside.c
+    ${LIBERNT_SOURCE_DIR}/ntos/ex/exprobe.c
     ${LIBERNT_SOURCE_DIR}/ntos/ex/exprofile.c
     ${LIBERNT_SOURCE_DIR}/ntos/ex/expushauto.c
     ${LIBERNT_SOURCE_DIR}/ntos/ex/expushcache.c
@@ -255,6 +296,7 @@ list(APPEND SOURCE
     ${LIBERNT_SOURCE_DIR}/ntos/io/pnpmgr/pnpevent.c
     ${LIBERNT_SOURCE_DIR}/ntos/io/pnpmgr/pnpdepend.c
     ${LIBERNT_SOURCE_DIR}/ntos/io/pnpmgr/pnpnode.c
+    ${LIBERNT_SOURCE_DIR}/ntos/io/pnpmgr/pnptext.c
     ${LIBERNT_SOURCE_DIR}/ntos/io/pnpmgr/pnpnotif.c
     ${LIBERNT_SOURCE_DIR}/ntos/io/pnpmgr/pnpquery.c
     ${LIBERNT_SOURCE_DIR}/ntos/io/pnpmgr/pnpregutil.c
@@ -361,6 +403,7 @@ list(APPEND SOURCE
     ${LIBERNT_SOURCE_DIR}/ntos/ps/property.c
     ${LIBERNT_SOURCE_DIR}/ntos/ps/tls.c
     ${LIBERNT_SOURCE_DIR}/ntos/ps/psaccessors.c
+    ${LIBERNT_SOURCE_DIR}/ntos/ps/psaffinity.c
     ${LIBERNT_SOURCE_DIR}/ntos/ps/psavailcpus.c
     ${LIBERNT_SOURCE_DIR}/ntos/ps/pssilo.c
     ${LIBERNT_SOURCE_DIR}/ntos/ps/pscallback.c
@@ -384,10 +427,11 @@ list(APPEND SOURCE
     ${LIBERNT_SOURCE_DIR}/ntos/ps/psthreadctx.c
     ${LIBERNT_SOURCE_DIR}/ntos/ps/psuserprocess.c
     ${LIBERNT_SOURCE_DIR}/ntos/ps/psw32callout.c
-    ${LIBERNT_SOURCE_DIR}/ntos/rtl/avltree.c
+    ${LIBERNT_SOURCE_DIR}/ntos/rtl/bootstatus.c
     ${LIBERNT_SOURCE_DIR}/ntos/rtl/guid.c
     ${LIBERNT_SOURCE_DIR}/ntos/rtl/rtlextras.c
     ${LIBERNT_SOURCE_DIR}/ntos/rtl/rtlsupp.c
+    ${LIBERNT_SOURCE_DIR}/ntos/rtl/tracememory.c
     ${LIBERNT_SOURCE_DIR}/ntos/rtl/locale.c
     ${LIBERNT_SOURCE_DIR}/ntos/rtl/misc.c
     ${LIBERNT_SOURCE_DIR}/ntos/rtl/prefetch.c
@@ -457,15 +501,16 @@ list(APPEND ASM_SOURCE ${LIBERNT_SOURCE_DIR}/ntos/ex/zw.S)
 
 if(ARCH STREQUAL "i386")
     list(APPEND ASM_SOURCE
-        ${LIBERNT_SOURCE_DIR}/ntos/ex/i386/fastinterlck_asm.S
-        ${LIBERNT_SOURCE_DIR}/ntos/ex/i386/ioport.S
-        ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/ctxswitch.S
+        ${LIBERNT_SOURCE_DIR}/ntos/ex/i386/seqpop.S
+        ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/switch.S
         ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/trap.s
-        ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/usercall_asm.S
+        ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/usermodecall.S
         ${LIBERNT_SOURCE_DIR}/ntos/rtl/i386/prefetch.S)
     list(APPEND SOURCE
         ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/zeropage.c
         ${LIBERNT_SOURCE_DIR}/ntos/ex/i386/interlck.c
+        ${LIBERNT_SOURCE_DIR}/ntos/ex/i386/registerio.c
+        ${LIBERNT_SOURCE_DIR}/ntos/ex/i386/seqlist.c
         ${LIBERNT_SOURCE_DIR}/ntos/kd64/i386/kdx86.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/abios.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/cpu.c
@@ -478,6 +523,7 @@ if(ARCH STREQUAL "i386")
         ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/ldt.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/mtrr.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/patpge.c
+        ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/stackmove.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/stackwalk.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/thrdini.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/i386/traphdlr.c
@@ -555,6 +601,7 @@ elseif(ARCH STREQUAL "arm64")
         ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/cpuaudit.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/early_uart.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/earlyscreen.c
+        ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/emulsuspend.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/hypervisor.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/exceptinit.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/exp.c
