@@ -44,6 +44,7 @@ extern void func_SettableAttributes(void);
 extern void func_InvalidLeafName(void);
 extern void func_OverwriteAttributes(void);
 extern void func_OverwriteStreams(void);
+extern void func_OpenDispositions(void);
 extern void func_ShortNameCreation(void);
 extern void func_VolumeDisplay(void);
 extern void func_ShortNameDelete(void);
@@ -61,7 +62,10 @@ extern void func_UsnJournalMetadata(void);
 extern void func_StreamAfterChange(void);
 extern void func_StreamGrowth(void);
 extern void func_FarOffset(void);
+extern void func_FileControls(void);
+extern void func_FileInformation(void);
 extern void func_SparseFarWrite(void);
+extern void func_WriteLimit(void);
 
 const struct test winetest_testlist[] =
 {
@@ -101,6 +105,7 @@ const struct test winetest_testlist[] =
     { "InvalidLeafName", func_InvalidLeafName },
     { "OverwriteAttributes", func_OverwriteAttributes },
     { "OverwriteStreams", func_OverwriteStreams },
+    { "OpenDispositions", func_OpenDispositions },
     { "ShortNameCreation", func_ShortNameCreation },
     { "VolumeDisplay", func_VolumeDisplay },
     { "ShortNameDelete", func_ShortNameDelete },
@@ -118,6 +123,9 @@ const struct test winetest_testlist[] =
     { "StreamAfterChange", func_StreamAfterChange },
     { "StreamGrowth", func_StreamGrowth },
     { "FarOffset", func_FarOffset },
+    { "FileControls", func_FileControls },
+    { "FileInformation", func_FileInformation },
     { "SparseFarWrite", func_SparseFarWrite },
+    { "WriteLimit", func_WriteLimit },
     { 0, 0 }
 };

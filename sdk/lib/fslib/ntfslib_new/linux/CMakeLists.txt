@@ -20,6 +20,7 @@ add_library(ntfslib_linux STATIC
     "${NTFSLIB_ROOT}/src/btree/directory/editdir.cpp"
     "${NTFSLIB_ROOT}/src/btree/directory/find.cpp"
     "${NTFSLIB_ROOT}/src/btree/directory/get.cpp"
+    "${NTFSLIB_ROOT}/src/btree/directory/store.cpp"
     "${NTFSLIB_ROOT}/src/btree/btree.cpp"
     "${NTFSLIB_ROOT}/src/check/check.cpp"
     "${NTFSLIB_ROOT}/src/capi/btree.cpp"
@@ -268,6 +269,12 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_LIST_DIR}/tests/reserved_units.sh" "$<TARGET_FILE:ntfslib_format_image>"
         "$<TARGET_FILE:ntfslib_reserved_units_test>")
 
+    add_executable(ntfslib_object_id_index_test tests/object_id_index.cpp)
+    target_compile_features(ntfslib_object_id_index_test PRIVATE cxx_std_17)
+    target_link_libraries(ntfslib_object_id_index_test PRIVATE ntfslib_linux)
+    add_test(NAME ntfslib_linux_object_id_index COMMAND /bin/sh
+        "${CMAKE_CURRENT_LIST_DIR}/tests/reserved_units.sh" "$<TARGET_FILE:ntfslib_format_image>"
+        "$<TARGET_FILE:ntfslib_object_id_index_test>")
     add_executable(ntfslib_sparse_far_write_test tests/sparse_far_write.cpp)
     target_compile_features(ntfslib_sparse_far_write_test PRIVATE cxx_std_17)
     target_link_libraries(ntfslib_sparse_far_write_test PRIVATE ntfslib_linux)
