@@ -363,6 +363,8 @@ W32kWakeQueue(
 {
     ASSERT(W32kIsUserLockedExclusive());
 
+    if (Bits & W32K_QS_EVENT)
+        Bits |= QS_SENDMESSAGE;
     Queue->WakeBits |= Bits;
     Queue->ChangedBits |= Bits;
     Queue->Arrivals++;
@@ -379,6 +381,33 @@ W32kClearQueueBits(
 
     Queue->WakeBits &= ~Bits;
     Queue->ChangedBits &= ~Bits;
+}
+
+static
+BOOLEAN
+W32kHasReceived(
+    _In_ PW32K_QUEUE Queue)
+{
+    return !IsListEmpty(&Queue->Sent) || !IsListEmpty(&Queue->Results) || !IsListEmpty(&Queue->WinEvents);
+}
+
+static
+BOOLEAN
+W32kHasQueueEvents(
+    _In_ PW32K_QUEUE Queue)
+{
+    return !IsListEmpty(&Queue->Events) || Queue->LeftWindow != NULL;
+}
+
+VOID
+W32kQueueEventTaken(
+    _Inout_ PW32K_QUEUE Queue)
+{
+    ASSERT(W32kIsUserLockedExclusive());
+
+    if (W32kHasQueueEvents(Queue))
+        return;
+    W32kClearQueueBits(Queue, W32kHasReceived(Queue) ? W32K_QS_EVENT : (W32K_QS_EVENT | QS_SENDMESSAGE));
 }
 
 static
@@ -425,7 +454,7 @@ W32kRefreshQueueBits(
         HotKey = CONTAINING_RECORD(Entry, W32K_POSTED_MESSAGE, Link)->Message.message == WM_HOTKEY;
     if (!HotKey)
         Queue->WakeBits &= ~QS_HOTKEY;
-    if (IsListEmpty(&Queue->Sent) && IsListEmpty(&Queue->Results) && IsListEmpty(&Queue->WinEvents))
+    if (!W32kHasReceived(Queue) && !W32kHasQueueEvents(Queue))
         Queue->WakeBits &= ~QS_SENDMESSAGE;
     if (W32kTimerExpired(Queue, KeQueryInterruptTime()))
     {
@@ -440,7 +469,7 @@ W32kRefreshQueueBits(
     if (Queue->PaintCount == 0)
         Queue->WakeBits &= ~QS_PAINT;
     Queue->WakeBits &= ~(W32K_QS_INPUT_MESSAGES & ~W32kInputMessageBits(Queue));
-    if (IsListEmpty(&Queue->Events) && Queue->LeftWindow == NULL)
+    if (!W32kHasQueueEvents(Queue))
         Queue->WakeBits &= ~W32K_QS_EVENT;
 }
 
@@ -847,8 +876,13 @@ W32kAwaitSentReply(
 
     while (!Sent->Replied)
     {
-        if (!(Flags & SMTO_BLOCK) && W32kDispatchOneSentMessage(Sender))
-            continue;
+        if (!(Flags & SMTO_BLOCK))
+        {
+            if (W32kDispatchOneSentMessage(Sender))
+                continue;
+            if (!W32kHasReceived(Sender))
+                W32kClearQueueBits(Sender, QS_SENDMESSAGE);
+        }
 
         KeClearEvent(Sender->Event);
         if (Sent->Replied)
@@ -2845,12 +2879,12 @@ W32kPeekMessageLocked(
         {
             if (!IsListEmpty(&Queue->WinEvents))
                 KeptBits |= QS_SENDMESSAGE;
-            if (!IsListEmpty(&Queue->Events))
-                KeptBits |= W32K_QS_EVENT;
+            if (W32kHasQueueEvents(Queue))
+                KeptBits |= W32K_QS_EVENT | QS_SENDMESSAGE;
         }
         else
         {
-            if (!IsListEmpty(&Queue->WinEvents) && KeptBits == 0)
+            if (KeptBits == 0)
                 W32kClearQueueBits(Queue, QS_SENDMESSAGE);
             W32kClearQueueBits(Queue, W32K_QS_EVENT);
         }
@@ -2866,7 +2900,7 @@ W32kPeekMessageLocked(
     if (!IsListEmpty(&Queue->Sent) || !IsListEmpty(&Queue->Results) || (RunsEvents && !IsListEmpty(&Queue->WinEvents)))
         KeptBits |= QS_SENDMESSAGE;
     if (RunsEvents && !IsListEmpty(&Queue->Events))
-        KeptBits |= W32K_QS_EVENT;
+        KeptBits |= W32K_QS_EVENT | QS_SENDMESSAGE;
     Queue->ChangedBits &= KeptBits | ~W32kPeekedBits(Filter);
     if (Types & QS_POSTMESSAGE)
         Queue->QuitTaken = FALSE;
@@ -3380,8 +3414,6 @@ NtUserMsgWaitForMultipleObjectsEx(
     Queue = W32kThreadQueue(W32Thread);
     Handles[Count] = Queue->EventHandle;
     SeesWinEvents = (Mask & QS_SENDMESSAGE) != 0;
-    if (SeesWinEvents)
-        Mask |= W32K_QS_EVENT;
     Mask |= QS_SENDMESSAGE;
     if (Milliseconds != INFINITE)
         Deadline = W32kGetTickCount64() + Milliseconds;

@@ -1185,6 +1185,7 @@ BOOLEAN W32kSendNotifyMessage(_In_ HWND Handle, _In_ UINT Message, _In_ WPARAM W
 VOID W32kSendNotifyDesktop(_In_ PW32K_DESKTOP Desktop, _In_ UINT Message, _In_ WPARAM WParam, _In_ LPARAM LParam);
 LRESULT W32kSendMessageTimeout(_In_ HWND Handle, _In_ UINT Message, _In_ WPARAM WParam, _In_ LPARAM LParam, _In_ UINT Flags, _In_ UINT Timeout, _Out_opt_ PBOOLEAN Success);
 VOID W32kWakeQueue(_Inout_ PW32K_QUEUE Queue, _In_ ULONG Bits);
+VOID W32kQueueEventTaken(_Inout_ PW32K_QUEUE Queue);
 VOID W32kRefreshQueueBits(_Inout_ PW32K_QUEUE Queue);
 VOID W32kInitializeCompletions(_Out_ PW32K_QUEUE Queue);
 VOID W32kCloseCompletions(_Inout_ PW32K_QUEUE Queue);

@@ -1223,6 +1223,7 @@ W32kProcessQueueEvents(
         Input = Queue->Input;
         ASSERT(Input != NULL);
         Event = CONTAINING_RECORD(RemoveHeadList(&Queue->Events), W32K_QUEUE_EVENT, Link);
+        W32kQueueEventTaken(Queue);
         if (Event->Type == W32kQueueEventDeactivate)
         {
             if (Input != W32kGetForegroundInputQueue() && Input->Active != NULL)
