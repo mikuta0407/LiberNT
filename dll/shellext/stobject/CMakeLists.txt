@@ -28,6 +28,7 @@ add_delay_importlibs(stobject gdiplus)
 
 add_importlibs(stobject
     setupapi
+    cfgmgr32
     advapi32
     winmm
     ole32
@@ -44,4 +45,4 @@ add_importlibs(stobject
     ntdll)
 
 add_pch(stobject precomp.h SOURCE)
-add_cd_file(TARGET stobject DESTINATION reactos/system32 FOR all)
+add_cd_file(TARGET stobject DESTINATION libernt/system32 FOR all)

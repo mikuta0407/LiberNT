@@ -57,9 +57,6 @@
 #define LE_SUPERVISION_TIMEOUT              0x01F4
 #define LE_CONNECT_TIMEOUT_MS               15000
 #define LE_AUTO_CONNECT_RETRY_MS            5000
-#define LE_INITIATOR_IDLE                   0
-#define LE_INITIATOR_DIRECT                 1
-#define LE_INITIATOR_ACCEPT_LIST            2
 #define LE_FILTER_PEER_ADDRESS              0x00
 #define LE_FILTER_ACCEPT_LIST               0x01
 
@@ -402,13 +399,17 @@ BthLeConnect(
 {
     NTSTATUS Status;
 
+    if (Remote->Held)
+        return STATUS_DEVICE_NOT_CONNECTED;
+    if (Remote->LeDisconnecting)
+        return STATUS_DEVICE_BUSY;
     if (Remote->LeConnected)
         return STATUS_SUCCESS;
     if (Remote->LeConnecting)
         return STATUS_PENDING;
     if (!Dev->LeEnabled)
         return STATUS_NOT_SUPPORTED;
-    if (Dev->LeConnectPending)
+    if (Dev->LeConnectPending || Dev->LeInitiator == LE_INITIATOR_DIRECT)
         return STATUS_DEVICE_BUSY;
 
     Dev->LeConnectPending = Remote;
@@ -453,7 +454,7 @@ BthLeAutoConnect(
     {
         PBTHMINI_REMOTE Remote = CONTAINING_RECORD(Entry, BTHMINI_REMOTE, Link);
 
-        if (Remote->HasLeKey && !Remote->LeConnected)
+        if (Remote->HasLeKey && !Remote->LeConnected && !Remote->Held)
             Wanted = TRUE;
     }
     if (!Wanted)
@@ -497,7 +498,7 @@ BthLeAutoConnect(
             PBTHMINI_REMOTE Remote = CONTAINING_RECORD(Entry, BTHMINI_REMOTE, Link);
             UCHAR Parameters[7];
 
-            if (!Remote->HasLeKey)
+            if (!Remote->HasLeKey || Remote->Held)
                 continue;
             Parameters[0] = Remote->LeAddressType;
             BthWriteAddress(Parameters + 1, Remote->Address);
@@ -517,11 +518,12 @@ BthLeDisconnect(
 {
     UCHAR Parameters[3];
 
-    if (!Remote->LeConnected)
+    if (!Remote->LeConnected || Remote->LeDisconnecting)
         return;
     BthLePut16(Parameters, Remote->LeHandle);
     Parameters[2] = HCI_REMOTE_USER_TERMINATED;
-    BthHciQueueCommand(Dev, HCI_DISCONNECT, Parameters, sizeof(Parameters));
+    if (NT_SUCCESS(BthHciQueueCommand(Dev, HCI_DISCONNECT, Parameters, sizeof(Parameters))))
+        Remote->LeDisconnecting = TRUE;
 }
 
 static
@@ -535,6 +537,8 @@ BthLeConnectFailed(
     if (Dev->LeConnectPending == Remote)
         Dev->LeConnectPending = NULL;
     DPRINT1("BTHMINI: LE connection to %012I64x failed 0x%08lx\n", Remote->Address, Status);
+    if (!Remote->Connecting)
+        BthConnFinishConnect(Remote, Status);
     BthSmpLinkDown(Dev, Remote, Status);
     BthGattLinkDown(Dev, Remote, Status);
 }
@@ -593,6 +597,15 @@ BthLeConnectionComplete(
             Dev->LeAutoConnectAfter = KeQueryInterruptTime() / 10000 + LE_AUTO_CONNECT_RETRY_MS;
         return;
     }
+    if (Initiator == LE_INITIATOR_DIRECT && !Dev->LeConnectPending)
+    {
+        UCHAR Disconnect[3];
+
+        BthLePut16(Disconnect, BthLeGet16(Parameters + 1) & 0x0FFF);
+        Disconnect[2] = HCI_REMOTE_USER_TERMINATED;
+        BthHciQueueCommand(Dev, HCI_DISCONNECT, Disconnect, sizeof(Disconnect));
+        return;
+    }
     Remote = BthRadioFindRemote(Dev, BthReadAddress(Parameters + 5));
     if (!Remote)
         Remote = BthRadioGetRemote(Dev, BthReadAddress(Parameters + 5));
@@ -612,8 +625,16 @@ BthLeConnectionComplete(
     BthRadioReportInRange(Dev, Remote, Previous);
     DPRINT("BTHMINI: LE connected to %012I64x, handle 0x%03x, role %u\n",
             Remote->Address, Remote->LeHandle, Parameters[3]);
+    if (Remote->Held && !Parameters[3])
+    {
+        BthLeDisconnect(Dev, Remote);
+        return;
+    }
+    Remote->Held = FALSE;
+    if (!Remote->Connecting)
+        BthConnFinishConnect(Remote, STATUS_SUCCESS);
     BthSmpLinkUp(Dev, Remote);
-    if (!Remote->Smp)
+    if (!Remote->Smp && !Remote->LeDisconnecting && (!Remote->HasLeKey || Remote->LeEncrypted))
         BthGattLinkReady(Dev, Remote);
 }
 
@@ -732,6 +753,7 @@ BthLeLinkEvent(
             Previous = Remote->Flags;
             BthL2capLeLinkDown(Dev, Remote);
             Remote->LeConnected = FALSE;
+            Remote->LeDisconnecting = FALSE;
             Remote->LeEncrypted = FALSE;
             Remote->Flags &= ~(BDIF_LE_CONNECTED | BDIF_CONNECTION_INBOUND);
             BthRadioReportInRange(Dev, Remote, Previous);

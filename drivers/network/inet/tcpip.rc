@@ -1,0 +1,5 @@
+#define LIBERNT_VERSION_DLL
+#define LIBERNT_STR_FILE_DESCRIPTION  "TCP/IP protocol driver"
+#define LIBERNT_STR_INTERNAL_NAME     "tcpip"
+#define LIBERNT_STR_ORIGINAL_FILENAME "tcpip.sys"
+#include <libernt/version.rc>
