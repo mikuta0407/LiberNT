@@ -4,7 +4,6 @@ add_idl_headers(windows_storage_private_idl async_private.idl)
 list(APPEND SOURCE
     async.c
     filestream.c
-    inetfolder.c
     main.c
     streams.c)
 
@@ -33,6 +32,7 @@ set_wine_module_FIXME(windows_storage)
 
 add_library(windows_storage_sublib OBJECT
     CShellTaskScheduler.cpp
+    internetfolder.cpp
     mrulist.cpp
     objects.cpp)
 get_target_property(windows_storage_sublib_includes windows_storage_sublib INCLUDE_DIRECTORIES)
@@ -51,11 +51,29 @@ list(APPEND SHELL_SOURCE
     CKnownFolderManager.cpp
     CQueryAssociations.cpp
     CShellItem.cpp
-    CShellLink.cpp
+    itemarray.cpp
+    linkdrop.cpp
+    linkfields.cpp
+    linkfile.cpp
+    linkicon.cpp
+    linkmenu.cpp
+    linkproperties.cpp
+    linkresolve.cpp
+    linkstream.cpp
+    linktarget.cpp
     CStructuredQuery.cpp
     folders/CDesktopFolder.cpp
     folders/CDrivesFolder.cpp
-    folders/CFSFolder.cpp
+    folders/FSFolder.cpp
+    folders/FSFolderAttributes.cpp
+    folders/FSFolderBind.cpp
+    folders/FSFolderColumns.cpp
+    folders/FSFolderEnum.cpp
+    folders/FSFolderIcon.cpp
+    folders/FSFolderName.cpp
+    folders/FSFolderStorage.cpp
+    folders/FSFolderType.cpp
+    folders/FSFolderView.cpp
     folders/CFSPropertyStore.cpp
     folders/CRegFolder.cpp
     folders/CQuickAccessFolder.cpp
