@@ -207,6 +207,7 @@ TARGETS = (
     ("legacy:legacy/preferences-desktop-screensaver", "base/applications/screensavers/scrnsave/res/", ("scrnsave",)),
     ("legacy:legacy/multimedia-volume-control", "base/applications/sndvol/res/", ("sndvol",)),
     ("legacy:legacy/applications-games", "base/applications/sudoku/res/", ("sudoku",)),
+    ("legacy:legacy/camera-photo", "base/applications/capture/res/", ("capture",)),
     ("legacy:legacy/preferences-desktop-accessibility", "base/applications/utilman/res/", ("utilman",)),
     ("legacy:legacy/help-contents", "base/applications/winhlp32/", ("winhelp",)),
     ("legacy:legacy/system-software-update", "base/applications/wusa/res/", ("setup",)),
@@ -326,11 +327,11 @@ TARGETS = (
     ("legacy:legacy/preferences-desktop-theme", "dll/win32/themeui/", ("themeui",)),
     ("mimetypes/text-html", "dll/win32/url/res/", (102,)),
     ("legacy:legacy/system-users", "dll/win32/userenv/res/", ("userenv",)),
-    ("legacy:legacy/dialog-warning", "subsystems/win/win32k/user/user32/resources/", ("oic_bang",)),
-    ("legacy:legacy/dialog-error", "subsystems/win/win32k/user/user32/resources/", ("oic_hand",)),
-    ("legacy:legacy/dialog-information", "subsystems/win/win32k/user/user32/resources/", ("oic_note",)),
-    ("legacy:legacy/dialog-question", "subsystems/win/win32k/user/user32/resources/", ("oic_ques",)),
-    ("mimetypes/application-x-executable", "subsystems/win/win32k/user/user32/resources/", ("oic_sample",)),
+    ("legacy:legacy/dialog-warning", "subsystems/win/win32k/user32/resources/", ("oic_bang",)),
+    ("legacy:legacy/dialog-error", "subsystems/win/win32k/user32/resources/", ("oic_hand",)),
+    ("legacy:legacy/dialog-information", "subsystems/win/win32k/user32/resources/", ("oic_note",)),
+    ("legacy:legacy/dialog-question", "subsystems/win/win32k/user32/resources/", ("oic_ques",)),
+    ("mimetypes/application-x-executable", "subsystems/win/win32k/user32/resources/", ("oic_sample",)),
 )
 
 

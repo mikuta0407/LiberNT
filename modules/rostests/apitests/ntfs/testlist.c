@@ -17,6 +17,7 @@ extern void func_ShrinkLock(void);
 extern void func_DismountInformation(void);
 extern void func_DismountWrite(void);
 extern void func_DismountRemountWrite(void);
+extern void func_DismountFlushRetry(void);
 extern void func_SurpriseRemovalWrite(void);
 extern void func_ConcurrentIo(void);
 extern void func_CreateRace(void);
@@ -43,6 +44,7 @@ extern void func_SettableAttributes(void);
 extern void func_InvalidLeafName(void);
 extern void func_OverwriteAttributes(void);
 extern void func_OverwriteStreams(void);
+extern void func_OpenDispositions(void);
 extern void func_ShortNameCreation(void);
 extern void func_VolumeDisplay(void);
 extern void func_ShortNameDelete(void);
@@ -60,6 +62,9 @@ extern void func_UsnJournalMetadata(void);
 extern void func_StreamAfterChange(void);
 extern void func_StreamGrowth(void);
 extern void func_FarOffset(void);
+extern void func_FileControls(void);
+extern void func_FileInformation(void);
+extern void func_WriteLimit(void);
 
 const struct test winetest_testlist[] =
 {
@@ -72,6 +77,7 @@ const struct test winetest_testlist[] =
     { "DismountInformation", func_DismountInformation },
     { "DismountWrite", func_DismountWrite },
     { "DismountRemountWrite", func_DismountRemountWrite },
+    { "DismountFlushRetry", func_DismountFlushRetry },
     { "SurpriseRemovalWrite", func_SurpriseRemovalWrite },
     { "ConcurrentIo", func_ConcurrentIo },
     { "CreateRace", func_CreateRace },
@@ -98,6 +104,7 @@ const struct test winetest_testlist[] =
     { "InvalidLeafName", func_InvalidLeafName },
     { "OverwriteAttributes", func_OverwriteAttributes },
     { "OverwriteStreams", func_OverwriteStreams },
+    { "OpenDispositions", func_OpenDispositions },
     { "ShortNameCreation", func_ShortNameCreation },
     { "VolumeDisplay", func_VolumeDisplay },
     { "ShortNameDelete", func_ShortNameDelete },
@@ -115,5 +122,8 @@ const struct test winetest_testlist[] =
     { "StreamAfterChange", func_StreamAfterChange },
     { "StreamGrowth", func_StreamGrowth },
     { "FarOffset", func_FarOffset },
+    { "FileControls", func_FileControls },
+    { "FileInformation", func_FileInformation },
+    { "WriteLimit", func_WriteLimit },
     { 0, 0 }
 };
