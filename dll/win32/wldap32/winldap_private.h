@@ -236,10 +236,10 @@ struct private_data
     BOOL connected;
 #ifdef __LIBERNT__
     USHORT port;
-    BOOLEAN secure;
-    BOOLEAN no_host;
-    BOOLEAN sign;
-    BOOLEAN encrypt;
+    BOOLEAN secure : 1;
+    BOOLEAN no_host : 1;
+    BOOLEAN sign : 1;
+    BOOLEAN encrypt : 1;
 #endif
 };
 C_ASSERT(sizeof(struct private_data) < FIELD_OFFSET(struct ld_sb, sb_naddr) - FIELD_OFFSET(struct ld_sb, Reserved1));
