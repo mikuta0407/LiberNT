@@ -165,6 +165,7 @@ struct _A2DP_CONTEXT
     USHORT Sequence;
     ULONG Timestamp;
     ULONGLONG RetryAfter;
+    volatile LONG ConnectRequested;
     ULONGLONG IdleSince;
     ULONG ConnectAttempts;
     UCHAR Packet[A2DP_TRANSFER_SIZE];
@@ -176,6 +177,7 @@ struct _A2DP_CONTEXT
     ULONG BufferSize;
     ULONG PeriodBytes;
     volatile BOOLEAN Running;
+    ULONG RunCount;
     LARGE_INTEGER QpcFrequency;
     LONGLONG StartQpc;
     ULONGLONG BaseBytes;
@@ -398,6 +400,12 @@ A2dpServerIndication(
     PA2DP_TRANSFER Transfer;
     BOOLEAN Accept;
 
+    if (Indication == BTHMINI_INDICATION_CONNECT && Parameters->BtAddress == Context->Address)
+    {
+        InterlockedExchange(&Context->ConnectRequested, TRUE);
+        KeSetEvent(&Context->Wake, IO_NO_INCREMENT, FALSE);
+        return;
+    }
     if (Indication != IndicationRemoteConnect || Parameters->BtAddress != Context->Address ||
         Parameters->Parameters.Connect.Request.PSM != PSM_AVDTP)
         return;
@@ -1446,29 +1454,40 @@ ULONG
 A2dpPump(
     _In_ PA2DP_CONTEXT Context)
 {
-    LARGE_INTEGER Now;
-    ULONGLONG Due, Previous, Current;
+    ULONG FrameBytes = Context->FrameSamples * BTHA2DP_BLOCK_ALIGN;
+    ULONGLONG Due, Offset;
+    ULONG Run, WaitMs = 100;
     KIRQL OldIrql;
 
+    KeAcquireSpinLock(&Context->Lock, &OldIrql);
     if (!Context->Running || !Context->Buffer || !Context->FrameSamples)
-        return 100;
-    Now = KeQueryPerformanceCounter(NULL);
-    Due = (ULONGLONG)(Now.QuadPart - Context->StartQpc) * BTHA2DP_SAMPLE_RATE / (ULONGLONG)Context->QpcFrequency.QuadPart;
-    while (Context->EncodedSamples + Context->FrameSamples <= Due)
     {
-        ULONGLONG Offset = Context->BaseBytes + Context->EncodedSamples * BTHA2DP_BLOCK_ALIGN;
-
-        A2dpEncodeFrame(Context, Offset);
-        Context->EncodedSamples += Context->FrameSamples;
-        Previous = Offset / Context->PeriodBytes;
-        Current = (Offset + Context->FrameSamples * BTHA2DP_BLOCK_ALIGN) / Context->PeriodBytes;
-        KeAcquireSpinLock(&Context->Lock, &OldIrql);
-        Context->PositionBytes = Offset + Context->FrameSamples * BTHA2DP_BLOCK_ALIGN;
-        if (Current != Previous && Context->NotificationEvent)
-            KeSetEvent(Context->NotificationEvent, IO_NO_INCREMENT, FALSE);
         KeReleaseSpinLock(&Context->Lock, OldIrql);
+        return WaitMs;
     }
-    return (ULONG)max(1, (Context->EncodedSamples + Context->FrameSamples - Due) * 1000 / BTHA2DP_SAMPLE_RATE);
+    Run = Context->RunCount;
+    Due = (ULONGLONG)(KeQueryPerformanceCounter(NULL).QuadPart - Context->StartQpc) * BTHA2DP_SAMPLE_RATE /
+          (ULONGLONG)Context->QpcFrequency.QuadPart;
+    while (Context->Running && Context->RunCount == Run && Context->EncodedSamples + Context->FrameSamples <= Due)
+    {
+        Offset = Context->BaseBytes + Context->EncodedSamples * BTHA2DP_BLOCK_ALIGN;
+        Context->EncodedSamples += Context->FrameSamples;
+        KeReleaseSpinLock(&Context->Lock, OldIrql);
+        A2dpEncodeFrame(Context, Offset);
+        KeAcquireSpinLock(&Context->Lock, &OldIrql);
+        if (Context->RunCount == Run)
+        {
+            Context->PositionBytes = Offset + FrameBytes;
+            if (Context->PositionBytes / Context->PeriodBytes != Offset / Context->PeriodBytes && Context->NotificationEvent)
+                KeSetEvent(Context->NotificationEvent, IO_NO_INCREMENT, FALSE);
+        }
+    }
+    if (Context->RunCount != Run)
+        WaitMs = 1;
+    else if (Context->Running)
+        WaitMs = (ULONG)max(1, (Context->EncodedSamples + Context->FrameSamples - Due) * 1000 / BTHA2DP_SAMPLE_RATE);
+    KeReleaseSpinLock(&Context->Lock, OldIrql);
+    return WaitMs;
 }
 
 static
@@ -1487,6 +1506,11 @@ A2dpWorker(
 
         A2dpProcessEvents(Context);
         Now = A2dpNowMs();
+        if (InterlockedExchange(&Context->ConnectRequested, FALSE))
+        {
+            Context->ConnectAttempts = min(Context->ConnectAttempts, A2DP_CONNECT_ATTEMPTS - 1);
+            Context->RetryAfter = 0;
+        }
         if ((Context->Running || Context->ConnectAttempts < A2DP_CONNECT_ATTEMPTS) &&
             Context->State < A2DP_STATE_OPEN && Now >= Context->RetryAfter)
         {
@@ -1804,6 +1828,7 @@ A2dpAttachBuffer(
     Context->PositionBytes = 0;
     Context->BaseBytes = 0;
     Context->EncodedSamples = 0;
+    Context->RunCount++;
     KeReleaseSpinLock(&Context->Lock, OldIrql);
     return STATUS_SUCCESS;
 }
@@ -1836,9 +1861,13 @@ A2dpSetRunning(
         Context->BaseBytes = Context->PositionBytes;
         Context->EncodedSamples = 0;
         Context->StartQpc = KeQueryPerformanceCounter(NULL).QuadPart;
+        Context->RunCount++;
     }
     if (!Running && Reset)
+    {
         Context->PositionBytes = 0;
+        Context->RunCount++;
+    }
     Context->Running = Running;
     KeReleaseSpinLock(&Context->Lock, OldIrql);
     KeSetEvent(&Context->Wake, IO_NO_INCREMENT, FALSE);

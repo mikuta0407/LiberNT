@@ -1,0 +1,5 @@
+#define LIBERNT_VERSION_DLL
+#define LIBERNT_STR_FILE_DESCRIPTION  "LiberNT Local Spooler"
+#define LIBERNT_STR_INTERNAL_NAME     "localspl"
+#define LIBERNT_STR_ORIGINAL_FILENAME "localspl.dll"
+#include <libernt/version.rc>

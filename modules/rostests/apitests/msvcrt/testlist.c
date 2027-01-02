@@ -174,6 +174,9 @@ extern void func_cos(void);
 extern void func_crtdata(void);
 extern void func_exp(void);
 extern void func_fabs(void);
+#if defined(_M_IX86)
+extern void func_fdivbug(void);
+#endif
 extern void func_floor(void);
 extern void func_fmod(void);
 extern void func_fpcontrol(void);
@@ -222,6 +225,7 @@ extern void func_ProcessHeap(void);
 extern void func_AlignedSize(void);
 extern void func_splitpath(void);
 extern void func_StartupHostCheck(void);
+extern void func_TimeZoneNames(void);
 
 extern void func_legacy_exports(void);
 const struct test winetest_testlist[] =
@@ -392,6 +396,9 @@ const struct test winetest_testlist[] =
     { "crtdata", func_crtdata },
     { "exp", func_exp },
     { "fabs", func_fabs },
+#if defined(_M_IX86)
+    { "fdivbug", func_fdivbug },
+#endif
     { "floor", func_floor },
     { "fmod", func_fmod },
     { "frexp", func_frexp },
@@ -442,6 +449,7 @@ const struct test winetest_testlist[] =
     { "AlignedSize", func_AlignedSize },
     { "splitpath", func_splitpath },
     { "StartupHostCheck", func_StartupHostCheck },
+    { "TimeZoneNames", func_TimeZoneNames },
     { "_mbstrnlen", func__mbstrnlen },
     { "_mbsstr_l", func__mbsstr_l },
     { "_mbsset_s", func__mbsset_s },
