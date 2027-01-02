@@ -13,9 +13,9 @@
 
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 
-#define REACTOS_STR_FILE_DESCRIPTION    "LiberNT Accessibility Utility Manager"
-#define REACTOS_STR_INTERNAL_NAME       "utilman"
-#define REACTOS_STR_ORIGINAL_FILENAME   "utilman.exe"
+#define LIBERNT_STR_FILE_DESCRIPTION    "LiberNT Accessibility Utility Manager"
+#define LIBERNT_STR_INTERNAL_NAME       "utilman"
+#define LIBERNT_STR_ORIGINAL_FILENAME   "utilman.exe"
 #include <libernt/version.rc>
 
 IDI_ICON_UTILMAN ICON "res/utilman.ico"
@@ -51,6 +51,9 @@ IDI_ICON_UTILMAN ICON "res/utilman.ico"
 #endif
 #ifdef LANGUAGE_TR_TR
     #include "lang/tr-TR.rc"
+#endif
+#ifdef LANGUAGE_UK_UA
+    #include "lang/uk-UA.rc"
 #endif
 #ifdef LANGUAGE_ZH_CN
     #include "lang/zh-CN.rc"

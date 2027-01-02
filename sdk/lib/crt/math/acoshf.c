@@ -16,6 +16,8 @@ float __cdecl acoshf(float x)
 
 	if (a > 0x7f800000)
 		return x;
+	if (u.i == 0x7f800000)
+		return x;
 	if (x < 1) {
 		errno = EDOM;
 		return fabsf((x-x)/0.0f);

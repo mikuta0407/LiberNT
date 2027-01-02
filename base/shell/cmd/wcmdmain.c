@@ -74,6 +74,9 @@ static BOOL unicodeOutput = FALSE;
 /* input handling */
 static HANDLE console_input;
 BOOL echo_mode = TRUE;
+#ifdef __LIBERNT__
+static BOOL quiet_mode; /* /q: never show the commands as they run, whatever ECHO says */
+#endif
 
 /* Variables pertaining to paging */
 static BOOL paged_mode;
@@ -767,7 +770,9 @@ static char *get_file_buffer(void)
  */
 static void WCMD_output_unbuffered(const WCHAR *message, DWORD len, HANDLE handle)
 {
+#ifndef __LIBERNT__
     BOOL usedDefaultChar = FALSE;
+#endif
     DWORD convertedChars;
     char *buffer;
     DWORD nOut;
@@ -783,11 +788,26 @@ static void WCMD_output_unbuffered(const WCHAR *message, DWORD len, HANDLE handl
         if (!(buffer = get_file_buffer()))
             return;
 
+#ifdef __LIBERNT__
+        while (len)
+        {
+            DWORD count = min(len, MAX_WRITECONSOLE_SIZE / 4);
+
+            if (count < len && IS_HIGH_SURROGATE(message[count - 1]))
+                count--;
+            convertedChars = WideCharToMultiByte(WCMD_output_code_page(), 0, message, count,
+                                                 buffer, MAX_WRITECONSOLE_SIZE, NULL, NULL);
+            WriteFile(handle, buffer, convertedChars, &nOut, FALSE);
+            message += count;
+            len -= count;
+        }
+#else
         /* Convert to OEM, then output */
         convertedChars = WideCharToMultiByte(GetOEMCP(), 0, message,
                                              len, buffer, MAX_WRITECONSOLE_SIZE,
                                              "?", &usedDefaultChar);
         WriteFile(handle, buffer, convertedChars, &nOut, FALSE);
+#endif
     }
     else
         WriteFile(handle, message, len * sizeof(WCHAR), &nOut, FALSE);
@@ -2171,7 +2191,11 @@ static RETURN_CODE spawn_external_full_path(const WCHAR *file, WCHAR *full_cmdli
          * (in cmd.exe) blocks the dialog.
          * So, until the above bits are solved, don't display any dialog box.
          */
+#ifdef __LIBERNT__
+        sei.fMask = SEE_MASK_NO_CONSOLE | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+#else
         sei.fMask = SEE_MASK_NO_CONSOLE | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+#endif
         sei.lpFile = file;
         sei.lpParameters = args;
         sei.nShow = SW_SHOWNORMAL;
@@ -2199,10 +2223,24 @@ static RETURN_CODE run_external_full_path(const WCHAR *file, WCHAR *full_cmdline
 
     if (spawn_external_full_path(file, full_cmdline, &handle, &waitable) == NO_ERROR)
     {
+#ifdef __LIBERNT__
+        BOOL wait = context || waitable;
+
+        /* An existing handler can accept the document without starting a process. */
+        if (!handle)
+            return errorlevel = NO_ERROR;
+
+        if ((wait && WaitForSingleObject(handle, INFINITE) != WAIT_OBJECT_0) ||
+            !GetExitCodeProcess(handle, &exit_code))
+            errorlevel = GetLastError();
+        else
+            errorlevel = !wait && exit_code == STILL_ACTIVE ? NO_ERROR : exit_code;
+#else
         if (context || waitable)
             WaitForSingleObject(handle, INFINITE);
         GetExitCodeProcess(handle, &exit_code);
         errorlevel = (exit_code == STILL_ACTIVE) ? NO_ERROR : exit_code;
+#endif
 
         CloseHandle(handle);
     }
@@ -2243,7 +2281,11 @@ static RETURN_CODE run_command_file(const WCHAR *file, WCHAR *full_cmdline)
 
     return_code = WCMD_call_batch(file, full_cmdline);
 
+#ifdef __LIBERNT__
+    if (!WCMD_is_in_context(NULL))
+#else
     if (!context)
+#endif
         echo_mode = prev_echo_mode;
     return return_code;
 }
@@ -2370,6 +2412,11 @@ static RETURN_CODE search_command(WCHAR *command, struct search_command *sc, BOO
                                firstParam, p - firstParam, inbuilt[sc->cmd_index], -1) == CSTR_EQUAL)
                 break;
     }
+#ifdef __LIBERNT__
+    else if (p - firstParam == 4 && (*p == L'[' || *p == L']') &&
+             !_wcsnicmp(firstParam, inbuilt[WCMD_ECHO], 4))
+        sc->cmd_index = WCMD_ECHO;
+#endif
     if (firstParam[1] == L':' && (!firstParam[2] || iswspace(firstParam[2])))
     {
         sc->cmd_index = WCMD_CHGDRIVE;
@@ -2408,11 +2455,16 @@ static RETURN_CODE search_command(WCHAR *command, struct search_command *sc, BOO
             return ERROR_INVALID_FUNCTION;
         lastSlash = wcsrchr(pathtosearch, L'\\');
         sc->has_extension = wcschr(lastSlash ? lastSlash + 1 : firstParam, L'.') != NULL;
+        /* A quoted command line can be longer than any path */
+        if (wcslen(lastSlash ? lastSlash + 1 : firstParam) >= ARRAY_SIZE(stemofsearch))
+            return ERROR_FILENAME_EXCED_RANGE;
         wcscpy(stemofsearch, lastSlash ? lastSlash + 1 : firstParam);
 
         /* Reduce pathtosearch to a path with trailing '\' to support c:\a.bat and
            c:\windows\a.bat syntax                                                 */
         if (lastSlash) *(lastSlash + 1) = L'\0';
+        if (wcslen(pathtosearch) >= ARRAY_SIZE(sc->path))
+            return ERROR_FILENAME_EXCED_RANGE;
         sc->has_path = TRUE;
     }
 
@@ -2447,12 +2499,19 @@ static RETURN_CODE search_command(WCHAR *command, struct search_command *sc, BOO
 
             if (*pos)  /* Reached semicolon */
             {
+                if (pos - pathposn >= ARRAY_SIZE(sc->path))
+                {
+                    /* An element of PATH longer than a path can be: skip it */
+                    pathposn = pos+1;
+                    continue;
+                }
                 memcpy(sc->path, pathposn, (pos-pathposn) * sizeof(WCHAR));
                 sc->path[(pos-pathposn)] = 0x00;
                 pathposn = pos+1;
             }
             else       /* Reached string end */
             {
+                if (wcslen(pathposn) >= ARRAY_SIZE(sc->path)) break;
                 wcscpy(sc->path, pathposn);
                 pathposn = NULL;
             }
@@ -2476,11 +2535,19 @@ static RETURN_CODE search_command(WCHAR *command, struct search_command *sc, BOO
             /* Since you can have eg. ..\.. on the path, need to expand
                to full information                                      */
             if (!WCMD_get_fullpath(temp, ARRAY_SIZE(sc->path), sc->path, NULL))
+#ifdef __LIBERNT__
+                continue;
+#else
                 return ERROR_INVALID_FUNCTION;
+#endif
         }
 
         if (wcslen(sc->path) + 1 + wcslen(stemofsearch) >= ARRAY_SIZE(sc->path))
+#ifdef __LIBERNT__
+            continue;
+#else
             return ERROR_INVALID_FUNCTION;
+#endif
 
         /* 1. If extension supplied, see if that file exists */
         wcscat(sc->path, L"\\");
@@ -2623,6 +2690,162 @@ static BOOL push_std_redirections(CMD_REDIRECTION *redir, HANDLE saved[3])
     return TRUE;
 }
 
+#ifdef __LIBERNT__
+static BOOL WCMD_has_help_switch(const WCHAR *args)
+{
+    BOOL quoted = FALSE;
+
+    for (; *args; ++args)
+    {
+        if (*args == L'"')
+            quoted = !quoted;
+        else if (!quoted && *args == L'/')
+        {
+            const WCHAR *option = args + 1 + wcsspn(args + 1, L" \t,;=");
+
+            if (*option == L'?')
+                return TRUE;
+            if (!*option)
+                return FALSE;
+            if (*option != L'"')
+                args = option;
+        }
+    }
+    return FALSE;
+}
+
+static BOOL WCMD_echo_has_help_switch(const WCHAR *args)
+{
+    static const WCHAR separators[] = L" \t,;=";
+
+    for (;;)
+    {
+        BOOL quoted = FALSE;
+
+        args += wcsspn(args, separators);
+        if (*args != L'/')
+            return FALSE;
+        args += 1 + wcsspn(args + 1, separators);
+        if (*args == L'?')
+            return TRUE;
+        if (*args == L'/')
+        {
+            ++args;
+            continue;
+        }
+        for (; *args && (quoted || (*args != L'/' && !wcschr(separators, *args))); ++args)
+        {
+            if (*args == L'"')
+                quoted = !quoted;
+        }
+    }
+}
+
+static BOOL WCMD_rem_has_help_switch(const WCHAR *args)
+{
+    static const WCHAR separators[] = L" \t,;=";
+    WCHAR *word;
+    BOOL help;
+
+    args += wcsspn(args, separators);
+    word = xstrdupW(args);
+    word[wcscspn(word, separators)] = L'\0';
+    help = WCMD_has_help_switch(word);
+    free(word);
+    return help;
+}
+
+static BOOL WCMD_start_has_help_switch(const WCHAR *args)
+{
+    BOOL title = FALSE;
+
+    for (;;)
+    {
+        args += wcsspn(args, L" \t");
+        if (*args == L'"' && !title)
+        {
+            title = TRUE;
+            args += 1 + wcscspn(args + 1, L"\"");
+            if (*args)
+                ++args;
+        }
+        else if (*args == L'/')
+        {
+            if (args[1] == L'?')
+                return TRUE;
+            args += 1 + wcscspn(args + 1, L" \t/");
+        }
+        else
+            return FALSE;
+    }
+}
+
+static BOOL WCMD_is_bad_color(const WCHAR *args)
+{
+    size_t digits = wcsspn(args, L"0123456789abcdefABCDEF");
+
+    return digits > 2 || *WCMD_skip_leading_spaces((WCHAR *)args + digits);
+}
+
+static BOOL WCMD_is_help_request(int cmd_index, const WCHAR *args)
+{
+    switch (cmd_index)
+    {
+    case WCMD_ECHO:
+        return WCMD_echo_has_help_switch(args);
+    case WCMD_SET:
+        return *args == L'/' && WCMD_has_help_switch(args);
+    case WCMD_REM:
+        return WCMD_rem_has_help_switch(args);
+    case WCMD_START:
+        return WCMD_start_has_help_switch(args);
+    case WCMD_FOR:
+    case WCMD_IF:
+        return args[0] == L'/' && args[1] == L'?';
+    case WCMD_ASSOC:
+    case WCMD_BREAK:
+    case WCMD_CALL:
+    case WCMD_CD:
+    case WCMD_CHDIR:
+    case WCMD_CLS:
+    case WCMD_COLOR:
+    case WCMD_COPY:
+    case WCMD_DATE:
+    case WCMD_DEL:
+    case WCMD_DIR:
+    case WCMD_ENDLOCAL:
+    case WCMD_ERASE:
+    case WCMD_EXIT:
+    case WCMD_FTYPE:
+    case WCMD_GOTO:
+    case WCMD_MD:
+    case WCMD_MKDIR:
+    case WCMD_MKLINK:
+    case WCMD_MOVE:
+    case WCMD_PATH:
+    case WCMD_PAUSE:
+    case WCMD_POPD:
+    case WCMD_PROMPT:
+    case WCMD_PUSHD:
+    case WCMD_RD:
+    case WCMD_REN:
+    case WCMD_RENAME:
+    case WCMD_RMDIR:
+    case WCMD_SETLOCAL:
+    case WCMD_SHIFT:
+    case WCMD_TIME:
+    case WCMD_TITLE:
+    case WCMD_TYPE:
+    case WCMD_VER:
+    case WCMD_VERIFY:
+    case WCMD_VOL:
+        return WCMD_has_help_switch(args);
+    default:
+        return FALSE;
+    }
+}
+#endif
+
 RETURN_CODE WCMD_run_builtin_command(int cmd_index, WCHAR *cmd)
 {
     size_t count = wcslen(inbuilt[cmd_index]);
@@ -2632,7 +2855,22 @@ RETURN_CODE WCMD_run_builtin_command(int cmd_index, WCHAR *cmd)
     WCMD_parse(parms_start, quals, param1, param2);
     TRACE("param1: %s, param2: %s\n", wine_dbgstr_w(param1), wine_dbgstr_w(param2));
 
-    if (cmd_index <= WCMD_EXIT && (parms_start[0] == '/') && (parms_start[1] == '?'))
+#ifdef __LIBERNT__
+    if (WCMD_is_help_request(cmd_index, parms_start))
+    {
+        WCMD_output_asis(WCMD_LoadMessage(cmd_index));
+        if (cmd_index == WCMD_FOR || cmd_index == WCMD_IF || cmd_index == WCMD_REM)
+            return NO_ERROR;
+        return ERROR_INVALID_FUNCTION;
+    }
+    if (cmd_index == WCMD_BREAK)
+        return NO_ERROR;
+#endif
+    if (cmd_index <= WCMD_EXIT && (parms_start[0] == '/') && (parms_start[1] == '?')
+#ifdef __LIBERNT__
+        && cmd_index != WCMD_HELP
+#endif
+       )
     {
         /* this is a help request for a builtin program */
         cmd_index = WCMD_HELP;
@@ -2649,7 +2887,11 @@ RETURN_CODE WCMD_run_builtin_command(int cmd_index, WCHAR *cmd)
         return_code = WCMD_setshow_default(parms_start);
         break;
     case WCMD_CLS:
+#ifdef __LIBERNT__
+        return_code = WCMD_clear_screen(parms_start);
+#else
         return_code = WCMD_clear_screen();
+#endif
         break;
     case WCMD_COPY:
         return_code = WCMD_copy(parms_start);
@@ -2694,16 +2936,15 @@ RETURN_CODE WCMD_run_builtin_command(int cmd_index, WCHAR *cmd)
         return_code = WCMD_pause();
         break;
     case WCMD_PROMPT:
+#ifdef __LIBERNT__
+        return_code = WCMD_setshow_prompt(parms_start);
+#else
         return_code = WCMD_setshow_prompt();
+#endif
         break;
     case WCMD_REM:
         return_code = NO_ERROR;
         break;
-#ifdef __LIBERNT__
-    case WCMD_BREAK:
-        return_code = NO_ERROR;
-        break;
-#endif
     case WCMD_REN:
     case WCMD_RENAME:
         return_code = WCMD_rename();
@@ -2741,24 +2982,39 @@ RETURN_CODE WCMD_run_builtin_command(int cmd_index, WCHAR *cmd)
         return_code = WCMD_type(parms_start);
         break;
     case WCMD_VER:
+#ifdef __LIBERNT__
+        return_code = WCMD_version(parms_start);
+#else
         return_code = WCMD_version();
+#endif
         break;
     case WCMD_VERIFY:
+#ifdef __LIBERNT__
+        return_code = WCMD_verify(parms_start);
+#else
         return_code = WCMD_verify();
+#endif
         break;
     case WCMD_VOL:
-        return_code = WCMD_volume();
+        return_code = WCMD_volume(parms_start);
         break;
     case WCMD_PUSHD:
         return_code = WCMD_pushd(parms_start);
         break;
     case WCMD_POPD:
-        return_code = WCMD_popd();
+        return_code = WCMD_popd(parms_start);
         break;
     case WCMD_ASSOC:
         return_code = WCMD_assoc(parms_start, TRUE);
         break;
     case WCMD_COLOR:
+#ifdef __LIBERNT__
+        if (WCMD_is_bad_color(parms_start))
+        {
+            WCMD_output_asis(WCMD_LoadMessage(WCMD_COLOR));
+            return NO_ERROR;
+        }
+#endif
         return_code = WCMD_color();
         break;
     case WCMD_FTYPE:
@@ -2777,7 +3033,11 @@ RETURN_CODE WCMD_run_builtin_command(int cmd_index, WCHAR *cmd)
         return_code = WCMD_change_drive(cmd[0]);
         break;
     case WCMD_EXIT:
+#ifdef __LIBERNT__
+        return_code = WCMD_exit(parms_start);
+#else
         return_code = WCMD_exit();
+#endif
         break;
     default:
         FIXME("Shouldn't happen %d\n", cmd_index);
@@ -2923,10 +3183,36 @@ RETURN_CODE WCMD_call_command(WCHAR *command)
  *    Load a string from the resource file, handling any error
  *    Returns string retrieved from resource file
  */
+#ifdef __LIBERNT__
+static BOOL WCMD_load_english_message(UINT id, WCHAR *msg, SIZE_T size)
+{
+    HINSTANCE hinst = GetModuleHandleW(NULL);
+    HRSRC resource = FindResourceExW(hinst, (const WCHAR *)RT_STRING, MAKEINTRESOURCEW((id >> 4) + 1),
+                                     MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US));
+    const WCHAR *text = resource ? LockResource(LoadResource(hinst, resource)) : NULL;
+    SIZE_T len;
+    UINT i;
+
+    if (!text)
+        return FALSE;
+    for (i = 0; i < (id & 15); ++i)
+        text += *text + 1;
+    len = min(*text, size - 1);
+    memcpy(msg, text + 1, len * sizeof(WCHAR));
+    msg[len] = L'\0';
+    return len != 0;
+}
+
+#endif
 WCHAR *WCMD_LoadMessage(UINT id) {
     static WCHAR msg[2048];
 
+#ifdef __LIBERNT__
+    if (!LoadStringW(GetModuleHandleW(NULL), id, msg, ARRAY_SIZE(msg)) &&
+        !WCMD_load_english_message(id, msg, ARRAY_SIZE(msg))) {
+#else
     if (!LoadStringW(GetModuleHandleW(NULL), id, msg, ARRAY_SIZE(msg))) {
+#endif
        WINE_FIXME("LoadString failed with %ld\n", GetLastError());
        lstrcpyW(msg, L"Failed!");
     }
@@ -3249,6 +3535,16 @@ static void redirection_list_append(CMD_REDIRECTION **redir, CMD_REDIRECTION *la
     }
 }
 
+#ifdef __LIBERNT__
+static BOOL is_help_operand(const WCHAR *command, BOOL allow_suffix)
+{
+    if (wcsncmp(command, L"/?", 2)) return FALSE;
+    command += 2;
+    if (allow_suffix) command += wcscspn(command, L" \t");
+    return !command[wcsspn(command, L" \t")];
+}
+#endif
+
 static BOOL node_builder_parse(struct node_builder *builder, unsigned precedence, CMD_NODE **result)
 {
     CMD_REDIRECTION *redir = NULL;
@@ -3392,11 +3688,19 @@ static BOOL node_builder_parse(struct node_builder *builder, unsigned precedence
                 node_builder_consume(builder);
                 tkn = node_builder_peek_next_token(builder, &pmt);
                 ERROR_IF(tkn != TKN_COMMAND);
+#ifdef __LIBERNT__
+                if (is_help_operand(pmt.command, FALSE))
+#else
                 if (!wcscmp(pmt.command, L"/?"))
+#endif
                 {
                     node_builder_consume(builder);
                     free(pmt.command);
+#ifdef __LIBERNT__
+                    left = node_create_single(command_create(L"if /?", 5), do_echo);
+#else
                     left = node_create_single(command_create(L"help if", 7), do_echo);
+#endif
                     break;
                 }
                 ERROR_IF(!if_condition_parse(pmt.command, &end, &cond));
@@ -3440,11 +3744,19 @@ static BOOL node_builder_parse(struct node_builder *builder, unsigned precedence
                 node_builder_consume(builder);
                 tkn = node_builder_peek_next_token(builder, &pmt);
                 ERROR_IF(tkn != TKN_COMMAND);
+#ifdef __LIBERNT__
+                if (is_help_operand(pmt.command, TRUE))
+#else
                 if (!wcscmp(pmt.command, L"/?"))
+#endif
                 {
                     node_builder_consume(builder);
                     free(pmt.command);
+#ifdef __LIBERNT__
+                    left = node_create_single(command_create(L"for /?", 6), do_echo);
+#else
                     left = node_create_single(command_create(L"help for", 8), do_echo);
+#endif
                     break;
                 }
                 node_builder_consume(builder);
@@ -5333,6 +5645,9 @@ static RETURN_CODE node_execute_with_echo(CMD_NODE *node, BOOL with_echo)
     int test;
 
     if (!node) return NO_ERROR;
+#ifdef __LIBERNT__
+    if (quiet_mode) with_echo = FALSE;
+#endif
     if (with_echo && node->do_echo && (node->op != CMD_SINGLE || node->command[0] != L':'))
         node_echo(node);
     if (!push_std_redirections(node->redirects, saved))
@@ -5674,7 +5989,11 @@ int __cdecl wmain(int argc, WCHAR *argvW[])
     WCMD_setup();
 
     parse_command_line_parameters(&parameters);
+#ifdef __LIBERNT__
+    quiet_mode = parameters.opt_q;
+#else
     if (parameters.opt_q) WCMD_echo(L"OFF");
+#endif
 
     control_c_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     SetConsoleCtrlHandler(my_event_handler, TRUE);

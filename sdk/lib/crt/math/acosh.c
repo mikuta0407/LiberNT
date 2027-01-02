@@ -15,6 +15,8 @@ double __cdecl acosh(double x)
 
 	if ((u.i & (uint64_t)-1/2) > 0x7ff0000000000000ULL)
 		return x;
+	if (u.i == 0x7ff0000000000000ULL)
+		return x;
 	if (x < 1)
 	{
 		errno = EDOM;

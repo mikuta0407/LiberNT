@@ -1551,8 +1551,8 @@ PDO_HandleInternalDeviceControl(
         Status = IoCallDriver(PDODeviceExtension->NextDeviceObject, Irp);
         return Status;
     }
-    else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_INTERNAL_REACTOS_USB_GET_KEYBOARD_INTERFACE ||
-             IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_INTERNAL_REACTOS_USB_QUERY_CAPABILITY)
+    else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_INTERNAL_LIBERNT_USB_GET_KEYBOARD_INTERFACE ||
+             IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_INTERNAL_LIBERNT_USB_QUERY_CAPABILITY)
     {
         IoSkipCurrentIrpStackLocation(Irp);
         Status = IoCallDriver(PDODeviceExtension->NextDeviceObject, Irp);
@@ -1634,6 +1634,13 @@ PDO_Dispatch(
             return PDO_HandleInternalDeviceControl(DeviceObject, Irp);
         case IRP_MJ_POWER:
             return PDO_HandlePower(DeviceObject, Irp);
+        case IRP_MJ_DEVICE_CONTROL:
+            DPRINT1("[USBCCGP] PDO_Dispatch: unknown device control request %lx\n",
+                    IoStack->Parameters.DeviceIoControl.IoControlCode);
+            Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_INVALID_DEVICE_REQUEST;
         default:
             DPRINT1("[USBCCGP] PDO_Dispatch: unhandled major function %x\n", IoStack->MajorFunction);
             Status = Irp->IoStatus.Status;

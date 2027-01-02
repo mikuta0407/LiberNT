@@ -11,7 +11,13 @@
 #define NDEBUG
 #include <debug.h>
 
-extern KI_INTERRUPT_DISPATCH_ENTRY KiUnexpectedRange[256];
+typedef struct _KIDT_INIT
+{
+    UCHAR InterruptId;
+    UCHAR Dpl;
+    UCHAR IstIndex;
+    PVOID ServiceRoutine;
+} KIDT_INIT, *PKIDT_INIT;
 
 KIDT_INIT KiInterruptInitTable[] =
 {
@@ -71,7 +77,7 @@ KeInitExceptions(VOID)
         }
         else
         {
-            Offset = (ULONG64)&KiUnexpectedRange[i]._Op_push;
+            Offset = (ULONG64)KiUnexpectedInterruptStub(i);
             KiIdt[i].Dpl = 0;
             KiIdt[i].IstIndex = 0;
         }
@@ -174,8 +180,9 @@ KiDispatchExceptionToUser(
                                        TAG_KE_XSTATE);
         if (XState)
         {
+            /* The whole block goes to user mode, also the parts of features not in use */
+            RtlZeroMemory(XState, XStateLength);
             Header = (PXSAVE_AREA_HEADER)XState;
-            RtlZeroMemory(Header, sizeof(*Header));
             Header->Mask = Features;
             Header->CompactionMask = Layout;
             KiSaveUserXState(XState, XStateLength, XState + XStateLength);

@@ -596,18 +596,11 @@ CmpSetValueKeyNew(
         return Status;
     }
 
-    Status = CmpAddValueToList(Hive,
-                               ValueCell,
-                               Index,
-                               StorageType,
-                               &Parent->ValueList);
-    if (!NT_SUCCESS(Status))
-    {
-        CmpFreeValue(Hive, ValueCell);
-        return Status;
-    }
+    /* A value the list has no room for goes again, with the data it was given */
+    Status = CmpAddValueToList(Hive, ValueCell, Index, StorageType, &Parent->ValueList);
+    if (!NT_SUCCESS(Status)) CmpFreeValue(Hive, ValueCell);
 
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 NTSTATUS
@@ -1136,20 +1129,22 @@ CmpEnumerateOpenSubKeys(
     _In_ BOOLEAN RemoveEmptyCacheEntries,
     _In_ BOOLEAN DereferenceOpenedEntries)
 {
-    PCM_KEY_CONTROL_BLOCK Ancestor;
     PCM_KEY_CONTROL_BLOCK Kcb;
     PCM_KEY_HASH Hash;
     PCM_KEY_HASH Next;
     ULONG Levels;
     ULONG Count = 0;
+    ULONG BucketStart;
     ULONG i;
 
     CMP_ASSERT_EXCLUSIVE_REGISTRY_LOCK();
 
-    for (Levels = CMP_SUBKEY_LEVELS_DEPTH_LIMIT; Levels > RootKcb->TotalLevels; Levels--)
+    for (Levels = CmpGetDeepestDescendantLevel(RootKcb); Levels > RootKcb->TotalLevels; Levels--)
     {
         for (i = 0; i < CmpHashTableSize; i++)
         {
+            BucketStart = Count;
+
             for (Hash = CmpCacheTable[i].Entry; Hash != NULL; Hash = Next)
             {
                 Next = Hash->NextHash;
@@ -1157,14 +1152,7 @@ CmpEnumerateOpenSubKeys(
 
                 if (Kcb->TotalLevels != Levels) continue;
 
-                for (Ancestor = Kcb->ParentKcb;
-                     Ancestor != NULL && Ancestor != RootKcb;
-                     Ancestor = Ancestor->ParentKcb)
-                {
-                    NOTHING;
-                }
-
-                if (Ancestor != RootKcb) continue;
+                if (!CmpIsDescendantKcb(Kcb, RootKcb)) continue;
 
                 if (Kcb->RefCount == 0)
                 {
@@ -1172,6 +1160,9 @@ CmpEnumerateOpenSubKeys(
                     {
                         CmpRemoveFromDelayedClose(Kcb);
                         CmpCleanUpKcbCacheWithLock(Kcb, TRUE);
+
+                        Next = CmpCacheTable[i].Entry;
+                        if (!DereferenceOpenedEntries) Count = BucketStart;
                     }
 
                     continue;

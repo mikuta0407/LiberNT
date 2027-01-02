@@ -564,6 +564,13 @@ Ki386AdjustEsp0(
     IN PKTRAP_FRAME TrapFrame
 );
 
+LONG_PTR
+FASTCALL
+KiMoveActiveStack(
+    _In_ PVOID StackBase,
+    _In_ PVOID StackLimit,
+    _In_ PVOID StackPointer);
+
 VOID
 NTAPI
 Ki386SetupAndExitToV86Mode(
@@ -962,6 +969,7 @@ extern PCONTEXT KiProcessorContext[MAXIMUM_PROCESSORS];
 #define KI_PRCB_VENDOR_STRING_OFFSET FIELD_OFFSET(KPRCB, VendorString)
 
 #define KI_PRCB_CONTEXT_OFFSET 0
+#define KI_DEBUGGER_DATA_FIELDS .PaeEnabled = FALSE
 #define KiQueryProcessorCycles() ((ULONG64)__rdtsc())
 #define KiClockTickSuspended(Prcb) FALSE
 #define KiClockTimerInserted(DueTime) ((VOID)(DueTime))

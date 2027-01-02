@@ -1,0 +1,12 @@
+/*
+ * PROJECT:     LiberNT serial driver
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Serial driver version resource
+ * COPYRIGHT:   Copyright 2026 LiberNT
+ */
+
+#define LIBERNT_VERSION_DLL
+#define LIBERNT_STR_FILE_DESCRIPTION "LiberNT Serial Port Driver"
+#define LIBERNT_STR_INTERNAL_NAME "serial"
+#define LIBERNT_STR_ORIGINAL_FILENAME "serial.sys"
+#include <libernt/version.rc>

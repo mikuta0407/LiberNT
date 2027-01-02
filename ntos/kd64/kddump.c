@@ -745,7 +745,7 @@ BOOLEAN NTAPI KdpInitializeCrashDump(_In_ HANDLE DumpFileHandle)
     RtlZeroMemory(&KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage));
     KdpCrashDumpState.Storage.BytesPerSector = SizeInfo.BytesPerSector;
     KdpCrashDumpInitializationStage = "querying the storage dump interface";
-    Status = KdpSendDeviceIoControl(StorageDevice, IOCTL_REACTOS_STORAGE_GET_DUMP_INTERFACE, &KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage), &KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage));
+    Status = KdpSendDeviceIoControl(StorageDevice, IOCTL_LIBERNT_STORAGE_GET_DUMP_INTERFACE, &KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage), &KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage));
     if (!NT_SUCCESS(Status))
         goto Failure;
 
@@ -1432,7 +1432,7 @@ BOOLEAN NTAPI KdpInitializeDedicatedCrashDump(_In_ PFILE_OBJECT BootFileObject)
     RtlZeroMemory(&KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage));
     KdpCrashDumpState.Storage.BytesPerSector = Geometry.BytesPerSector;
     KdpCrashDumpInitializationStage = "querying the storage dump interface";
-    Status = KdpSendDeviceIoControl(SystemDevice, IOCTL_REACTOS_STORAGE_GET_DUMP_INTERFACE, &KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage), &KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage));
+    Status = KdpSendDeviceIoControl(SystemDevice, IOCTL_LIBERNT_STORAGE_GET_DUMP_INTERFACE, &KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage), &KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage));
     if (!NT_SUCCESS(Status))
         goto Failure;
 
@@ -1704,7 +1704,7 @@ NTSTATUS NTAPI KdpWriteCrashDump(VOID)
         goto Exit;
     }
 
-    RtlCopyMemory(KdpCrashDumpState.Header->Comment, "ReactOS crash dump", sizeof("ReactOS crash dump"));
+    RtlCopyMemory(KdpCrashDumpState.Header->Comment, "LiberNT crash dump", sizeof("LiberNT crash dump"));
 
     if (KdpCrashDumpState.DumpType != DUMP_TYPE_FULL)
     {
@@ -2077,7 +2077,7 @@ NTSTATUS NTAPI KdpWriteLiveKernelDump(_In_ PSYSDBG_LIVEDUMP_CONTROL Control, _In
     Header->BugCheckParameter3 = Control->BugCheckParam3;
     Header->BugCheckParameter4 = Control->BugCheckParam4;
     Header->Attributes.LiveDumpGeneratedDump = TRUE;
-    RtlCopyMemory(Header->Comment, "ReactOS live kernel dump", sizeof("ReactOS live kernel dump"));
+    RtlCopyMemory(Header->Comment, "LiberNT live kernel dump", sizeof("LiberNT live kernel dump"));
 
     /* Live dumps carry only the in-use pages: kernel-space ones by default,
      * user-space ones as well when the caller asked for them */

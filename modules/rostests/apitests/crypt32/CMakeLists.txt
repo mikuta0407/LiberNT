@@ -9,7 +9,9 @@ list(APPEND SOURCE
     CertImplicitProperties.c
     CertUpdateStore.c
     ChainEngineRoots.c
+    ChainNameConstraints.c
     ChainNotBefore.c
+    ChainPolicy.c
     ChainRevocation.c
     ChainServerName.c
     CmsEnvelope.c
@@ -19,19 +21,30 @@ list(APPEND SOURCE
     CryptStringToBinary.c
     CryptStringToBinaryHex.c
     CryptStringToBinaryHexDump.c
+    DpapiHeader.c
+    DpapiHeaderCxx.cpp
+    CutItems.c
     EncryptionOids.c
     FileStoreOpen.c
     FindOIDInfo.c
     GeneralizedTime.c
     MessageKeys.c
+    KeyIdentifier.c
+    NameStrings.c
+    OidTable.c
     NameToStr.c
+    ObjectIdentifier.c
     OtherName.c
     PfxKeySpec.c
+    PssSignature.c
+    RevocationDate.c
     RevocationTimeout.c
     RootProgram.c
     SerializedStore.c
+    SmimeCapabilities.c
     StoredKeySign.c
     StrToName.c
+    UserNotice.c
     SystemStoreCa.c
     SystemStoreLowIntegrity.c
     SystemStoreMissing.c

@@ -48,7 +48,6 @@ WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
 extern HRESULT WINAPI DCompositionCreateDevice3(IUnknown *, REFIID, void **);
 static HRESULT (WINAPI * volatile dcomp_create_device3_import)(IUnknown *, REFIID, void **)
         = DCompositionCreateDevice3;
-DWORD_PTR NTAPI NtUserCallOneParam(DWORD_PTR Param, DWORD Routine);
 #endif
 
 /* Shared with the themed non-client renderer in uxtheme.dll. */
@@ -61,7 +60,6 @@ static const WCHAR force_iconic_propW[] = L"LiberNT.Dwm.ForceIconicRepresentatio
 static const WCHAR has_iconic_bitmap_propW[] = L"LiberNT.Dwm.HasIconicBitmap";
 static const WCHAR disallow_peek_propW[] = L"LiberNT.Dwm.DisallowPeek";
 static const WCHAR excluded_from_peek_propW[] = L"LiberNT.Dwm.ExcludedFromPeek";
-static const WCHAR cloak_propW[] = L"LiberNT.Dwm.Cloak";
 static const WCHAR freeze_representation_propW[] = L"LiberNT.Dwm.FreezeRepresentation";
 static const WCHAR passive_update_propW[] = L"LiberNT.Dwm.PassiveUpdateMode";
 static const WCHAR host_backdrop_propW[] = L"LiberNT.Dwm.UseHostBackdropBrush";
@@ -225,7 +223,6 @@ dwm_get_attribute_property(DWORD attribute)
         case DWMWA_HAS_ICONIC_BITMAP: return has_iconic_bitmap_propW;
         case DWMWA_DISALLOW_PEEK: return disallow_peek_propW;
         case DWMWA_EXCLUDED_FROM_PEEK: return excluded_from_peek_propW;
-        case DWMWA_CLOAK: return cloak_propW;
         case DWMWA_FREEZE_REPRESENTATION: return freeze_representation_propW;
         case DWMWA_PASSIVE_UPDATE_MODE: return passive_update_propW;
         case DWMWA_USE_HOSTBACKDROPBRUSH: return host_backdrop_propW;
@@ -273,6 +270,26 @@ dwm_get_dword_attribute(HWND hwnd, DWORD attribute)
     return (DWORD)(ULONG_PTR)GetPropW(hwnd, property);
 }
 
+static DWORD
+dwm_get_cloaked(HWND hwnd)
+{
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+
+    if (!root || !DwmKmIsCloaked(root))
+        return 0;
+    return root == hwnd ? DWM_CLOAKED_APP : DWM_CLOAKED_APP | DWM_CLOAKED_INHERITED;
+}
+
+static HRESULT
+dwm_set_cloak(HWND hwnd, DWORD value)
+{
+    NTSTATUS status = (NTSTATUS)DwmKmCloak(hwnd, value != 0);
+
+    if (NT_SUCCESS(status))
+        return S_OK;
+    return HRESULT_FROM_WIN32(RtlNtStatusToDosError(status));
+}
+
 static HRESULT
 dwm_set_dword_attribute(HWND hwnd, DWORD attribute, DWORD value)
 {
@@ -289,7 +306,7 @@ dwm_set_dword_attribute(HWND hwnd, DWORD attribute, DWORD value)
         }
         else if (value == DWMWA_COLOR_NONE)
         {
-            if (attribute != DWMWA_BORDER_COLOR)
+            if (attribute == DWMWA_TEXT_COLOR)
                 return E_INVALIDARG;
             encoded = DWMWA_COLOR_NONE;
         }
@@ -346,7 +363,7 @@ HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
 #endif
     *enabled = FALSE;
 #ifdef __LIBERNT__
-    *enabled = NtUserCallOneParam(0, DWM_ROUTINE_ISENABLED) != 0 && !dwm_composition_disabled_by_layer();
+    *enabled = DwmKmIsEnabled(0) != 0 && !dwm_composition_disabled_by_layer();
 #else
     version.dwOSVersionInfoSize = sizeof(version);
     if (!RtlGetVersion(&version))
@@ -550,7 +567,6 @@ HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attr
         case DWMWA_HAS_ICONIC_BITMAP:
         case DWMWA_DISALLOW_PEEK:
         case DWMWA_EXCLUDED_FROM_PEEK:
-        case DWMWA_CLOAK:
         case DWMWA_FREEZE_REPRESENTATION:
         case DWMWA_PASSIVE_UPDATE_MODE:
         case 19:
@@ -562,6 +578,9 @@ HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attr
         case DWMWA_SYSTEMBACKDROP_TYPE:
         case 39:
             return dwm_set_dword_attribute(hwnd, attributenum, value);
+
+        case DWMWA_CLOAK:
+            return dwm_set_cloak(hwnd, value);
 
         case DWMWA_USE_HOSTBACKDROPBRUSH:
             /* Native's special path requires the exact DWORD shape. */
@@ -648,9 +667,16 @@ HRESULT WINAPI DwmQueryThumbnailSourceSize(HTHUMBNAIL thumbnail, SIZE *size)
  */
 HRESULT WINAPI DwmEnableMMCSS(BOOL enableMMCSS)
 {
-    FIXME("(%d) stub\n", enableMMCSS);
+    HRESULT (WINAPI *pDwmEnableMMCSS)(BOOL);
+    HMODULE dcomp = LoadLibraryW(L"dcomp.dll");
+    HRESULT hr;
 
-    return S_OK;
+    if (!dcomp)
+        return HRESULT_FROM_WIN32(GetLastError());
+    pDwmEnableMMCSS = (void *)GetProcAddress(dcomp, "DwmEnableMMCSS");
+    hr = pDwmEnableMMCSS ? pDwmEnableMMCSS(enableMMCSS) : HRESULT_FROM_WIN32(GetLastError());
+    FreeLibrary(dcomp);
+    return hr;
 }
 
 /**********************************************************************
@@ -693,8 +719,7 @@ HRESULT WINAPI DwmEnableBlurBehindWindow(HWND hWnd, const DWM_BLURBEHIND *pBlurB
     Request.Enable = !!pBlurBuf->fEnable;
     Request.TransitionOnMaximized = !!pBlurBuf->fTransitionOnMaximized;
 
-    Status = (NTSTATUS)(LONG)NtUserCallOneParam(
-        (DWORD_PTR)&Request, DWM_ROUTINE_SETBLUR);
+    Status = (NTSTATUS)(LONG)DwmKmSetBlur((DWORD_PTR)&Request);
     if (NT_SUCCESS(Status))
         return S_OK;
     if (Status == STATUS_DEVICE_NOT_READY)
@@ -757,7 +782,6 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
     case DWMWA_HAS_ICONIC_BITMAP:
     case DWMWA_DISALLOW_PEEK:
     case DWMWA_EXCLUDED_FROM_PEEK:
-    case DWMWA_CLOAK:
     case DWMWA_FREEZE_REPRESENTATION:
     case DWMWA_PASSIVE_UPDATE_MODE:
     case DWMWA_USE_HOSTBACKDROPBRUSH:
@@ -863,7 +887,7 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
     {
         DWORD *cloaked = (DWORD *)pv_attribute;
 
-        *cloaked = dwm_get_dword_attribute(hwnd, DWMWA_CLOAK) != 0;
+        *cloaked = dwm_get_cloaked(hwnd);
         hr = S_OK;
         break;
     }

@@ -13,7 +13,19 @@
 
 #ifdef _M_IX86
 unsigned short __cdecl x87_status_word(void);
+void __cdecl x87_clear_status(void);
 unsigned int __cdecl mxcsr_bits(void);
+void __cdecl mxcsr_clear_status(void);
+
+typedef double (__cdecl *TRIG_TEST_FN)(double);
+typedef struct _TRIG_BOUNDARY_RESULT
+{
+    uint32_t result_low;
+    uint32_t result_high;
+    unsigned int x87;
+    unsigned int mxcsr;
+} TRIG_BOUNDARY_RESULT;
+void __cdecl trig_call_boundary(TRIG_TEST_FN fn, uint32_t low, uint32_t high, TRIG_BOUNDARY_RESULT *result);
 #endif
 
 /* Measured on Windows 11 (trigx87probe x276, both arches): inputs strictly
@@ -137,6 +149,47 @@ static const struct { int fn; uint64_t x, w32, w64; } rows[] = {
     { 2, 0xfff0000000000123ULL, 0xfff8000000000123ULL, 0xfff8000000000123ULL },  /* ttan(-snan) */
 };
 
+#ifdef _M_IX86
+/* Out-of-range rows measured on Windows 11 WoW64 (x87range oracle probe,
+   2026-12-30). At and above 2^63 the x87 instructions report C2 and leave
+   their input unevaluated; the oracle CRT first reduces the input with
+   fprem1 against pi scaled by 2^62, then evaluates the hardware instruction
+   again. These rows pin the exponent-dependent result of that two-step
+   reduction, including the sign symmetry row at -1e21. */
+static const struct { int fn; uint64_t x, w32; } orows[] = {
+    { 0, 0x43e0000000000000ULL, 0x3fef017afcf54572ULL },  /* tsin(2^63) */
+    { 1, 0x43e0000000000000ULL, 0x3fcfa895bd4c86d9ULL },  /* tcos(2^63) */
+    { 2, 0x43e0000000000000ULL, 0x400f5717d799d0d1ULL },  /* ttan(2^63) */
+    { 0, 0x43e158e460913d00ULL, 0xbfea0486685b753dULL },  /* tsin(1e19) */
+    { 1, 0x43e158e460913d00ULL, 0xbfe2a14e15774c94ULL },  /* tcos(1e19) */
+    { 2, 0x43e158e460913d00ULL, 0x3ff6583a48b301baULL },  /* ttan(1e19) */
+    { 0, 0x444b1ae4d6e2ef50ULL, 0x3feaa9f9e85a0366ULL },  /* tsin(1e21) */
+    { 1, 0x444b1ae4d6e2ef50ULL, 0xbfe1b156d0c9f435ULL },  /* tcos(1e21) */
+    { 2, 0x444b1ae4d6e2ef50ULL, 0xbff81ce8b852b960ULL },  /* ttan(1e21) */
+    { 0, 0x44b52d02c7e14af6ULL, 0xbfed54bc0b95a7eeULL },  /* tsin(1e23) */
+    { 1, 0x44b52d02c7e14af6ULL, 0x3fd996a79e0cba5cULL },  /* tcos(1e23) */
+    { 2, 0x44b52d02c7e14af6ULL, 0xc0025711b082765aULL },  /* ttan(1e23) */
+    { 0, 0x46293e5939a08ceaULL, 0xbfe8334de5beec92ULL },  /* tsin(1e30) */
+    { 1, 0x46293e5939a08ceaULL, 0x3fe4efc38d4b4309ULL },  /* tcos(1e30) */
+    { 2, 0x46293e5939a08ceaULL, 0xbff27e87d8e45560ULL },  /* ttan(1e30) */
+    { 0, 0x4a00000000000000ULL, 0x3fcfaa0f187ce9cfULL },  /* tsin(2^66) */
+    { 1, 0x4a00000000000000ULL, 0x3fef0162e78d6bf3ULL },  /* tcos(2^66) */
+    { 2, 0x4a00000000000000ULL, 0x3fd0570aa85efa8bULL },  /* ttan(2^66) */
+    { 0, 0x4c80000000000000ULL, 0xbfe4e0e37d85c776ULL },  /* tsin(2^76) */
+    { 1, 0x4c80000000000000ULL, 0xbfe8402466c3d4c6ULL },  /* tcos(2^76) */
+    { 2, 0x4c80000000000000ULL, 0x3feb8ce32af38311ULL },  /* ttan(2^76) */
+    { 0, 0x54b249ad2594c37dULL, 0xbfe05af26d7cfa5bULL },  /* tsin(1e100) */
+    { 1, 0x54b249ad2594c37dULL, 0x3feb813051ac8052ULL },  /* tcos(1e100) */
+    { 2, 0x54b249ad2594c37dULL, 0xbfe30742df594a67ULL },  /* ttan(1e100) */
+    { 0, 0x7e37e43c8800759cULL, 0x3fef601f3cf32103ULL },  /* tsin(1e300) */
+    { 1, 0x7e37e43c8800759cULL, 0x3fc92a35e65efb50ULL },  /* tcos(1e300) */
+    { 2, 0x7e37e43c8800759cULL, 0x4013f2e04f9a7a50ULL },  /* ttan(1e300) */
+    { 0, 0xc44b1ae4d6e2ef50ULL, 0xbfeaa9f9e85a0366ULL },  /* tsin(-1e21) */
+    { 1, 0xc44b1ae4d6e2ef50ULL, 0xbfe1b156d0c9f435ULL },  /* tcos(-1e21) */
+    { 2, 0xc44b1ae4d6e2ef50ULL, 0x3ff81ce8b852b960ULL },  /* ttan(-1e21) */
+};
+#endif
+
 /* Directed-rounding rows (x393/x407 oracle on WoW64): the 32-bit oracle CRT
    forces every trig evaluation to round-to-nearest, so the three directed
    columns are identical everywhere. At round-to-nearest the CRT dispatches
@@ -254,6 +307,23 @@ START_TEST(trig_x87)
                (unsigned)i, (unsigned long long)rb);
         }
     }
+
+#ifdef _M_IX86
+    for (i = 0; i < sizeof(orows)/sizeof(orows[0]); i++)
+    {
+        double x, r;
+        uint64_t rb;
+        memcpy(&x, &orows[i].x, 8);
+        if (orows[i].fn == 0) r = sin(x);
+        else if (orows[i].fn == 1) r = cos(x);
+        else r = tan(x);
+        memcpy(&rb, &r, 8);
+        ok(rb == orows[i].w32,
+           "trig_x87 out-of-range row %u fn=%d x=%016llx: got %016llx expect %016llx\n",
+           (unsigned)i, orows[i].fn, (unsigned long long)orows[i].x,
+           (unsigned long long)rb, (unsigned long long)orows[i].w32);
+    }
+#endif
 
     /* quiet-NaN inputs must leave the invalid flag clear in every rounding
        mode on both architectures: neither the dispatch comparisons nor the
@@ -415,12 +485,6 @@ START_TEST(trig_x87)
         ok_eq_int(fesetround(FE_TONEAREST), 0);
     }
 
-    /* tiny normal inputs pin the per-mode dispatch: at round-to-nearest they
-       evaluate through the composition and leave every x87 status exception
-       bit clear, while the directed modes route them through the x87 hardware
-       and the precision bit alone raises. The composition raises inexact in
-       MXCSR on the oracle; replicating that arithmetic is still open, so the
-       MXCSR state of these inputs is deliberately not pinned here. */
     {
         static const uint64_t TinyInputs[] = {
             0x0010000000000000ULL,  /* minnorm */
@@ -441,16 +505,22 @@ START_TEST(trig_x87)
                 for (tfn = 0; tfn < 3; tfn++)
                 {
                     unsigned short xsw;
+                    unsigned int mxb;
                     volatile double r;
                     feclearexcept(FE_ALL_EXCEPT);
+                    mxcsr_clear_status();
                     r = (tfn == 0) ? sin(x) : (tfn == 1) ? cos(x) : tan(x);
                     (void)r;
                     xsw = x87_status_word();
+                    mxb = mxcsr_bits();
                     if (tm == 0)
                     {
                         ok((xsw & 0x003f) == 0,
                            "trig_x87 tiny fn=%d x=%016llx nearest: x87 exception bits raised (sw=%04x)\n",
                            tfn, (unsigned long long)TinyInputs[ti], xsw);
+                        ok((mxb & 0x003f) == 0x0020,
+                           "trig_x87 tiny fn=%d x=%016llx nearest: MXCSR low bits %02x, expect exactly PE\n",
+                           tfn, (unsigned long long)TinyInputs[ti], mxb & 0x003f);
                     }
                     else
                     {
@@ -467,6 +537,46 @@ START_TEST(trig_x87)
             }
         }
         ok_eq_int(fesetround(FE_TONEAREST), 0);
+    }
+
+    {
+        static const struct { int fn; uint64_t x; unsigned int xsw; unsigned int mx; } SMxRows[] = {
+            { 0, 0x0000000000000001ULL, 0x0002, 0x0032 },
+            { 1, 0x0000000000000001ULL, 0x0000, 0x0022 },
+            { 2, 0x0000000000000001ULL, 0x0002, 0x0032 },
+            { 0, 0x0000000000000100ULL, 0x0002, 0x0032 },
+            { 1, 0x0000000000000100ULL, 0x0000, 0x0022 },
+            { 2, 0x0000000000000100ULL, 0x0002, 0x0032 },
+            { 0, 0x000fffffffffffffULL, 0x0002, 0x0032 },
+            { 1, 0x000fffffffffffffULL, 0x0000, 0x0022 },
+            { 2, 0x000fffffffffffffULL, 0x0002, 0x0032 },
+            { 0, 0x8000000000000001ULL, 0x0002, 0x0032 },
+            { 1, 0x8000000000000001ULL, 0x0000, 0x0022 },
+            { 2, 0x8000000000000001ULL, 0x0002, 0x0032 },
+        };
+        size_t smi;
+
+        for (smi = 0; smi < sizeof(SMxRows) / sizeof(SMxRows[0]); smi++)
+        {
+            TRIG_TEST_FN fn = (SMxRows[smi].fn == 0) ? sin : (SMxRows[smi].fn == 1) ? cos : tan;
+            TRIG_BOUNDARY_RESULT call;
+            uint64_t expect_result = (SMxRows[smi].fn == 1) ? 0x3ff0000000000000ULL : SMxRows[smi].x;
+            uint64_t result;
+            trig_call_boundary(fn, (uint32_t)SMxRows[smi].x, (uint32_t)(SMxRows[smi].x >> 32), &call);
+            result = (uint64_t)call.result_low | ((uint64_t)call.result_high << 32);
+            x87_clear_status();
+            mxcsr_clear_status();
+            ok(result == expect_result,
+               "trig_x87 tiny-subnormal fn=%d x=%016llx nearest: result bits %016llx, expect %016llx\n",
+               SMxRows[smi].fn, (unsigned long long)SMxRows[smi].x,
+               (unsigned long long)result, (unsigned long long)expect_result);
+            ok((call.x87 & 0x003f) == SMxRows[smi].xsw,
+               "trig_x87 tiny-subnormal fn=%d x=%016llx nearest: x87 exception bits %02x, expect %02x\n",
+               SMxRows[smi].fn, (unsigned long long)SMxRows[smi].x, call.x87 & 0x003f, SMxRows[smi].xsw);
+            ok((call.mxcsr & 0x003f) == SMxRows[smi].mx,
+               "trig_x87 tiny-subnormal fn=%d x=%016llx nearest: MXCSR low bits %02x, expect %02x\n",
+               SMxRows[smi].fn, (unsigned long long)SMxRows[smi].x, call.mxcsr & 0x003f, SMxRows[smi].mx);
+        }
     }
 
     /* reduction-boundary register rows: where both reductions return the

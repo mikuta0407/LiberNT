@@ -52,6 +52,7 @@ VOID TrayBluetooth_Toggle(IN HWND hwndOwner, IN const RECT *prcAnchor);
 typedef struct _TRAY_BT_DEVICE
 {
     WCHAR szName[248];
+    ULONGLONG ullAddress;
     ULONG ulClass;
     BOOL bConnected;
     BOOL bAuthenticated;
@@ -60,6 +61,8 @@ typedef struct _TRAY_BT_DEVICE
 UINT TrayBluetooth_RadioCount(OUT BOOL *pbOn);
 BOOL TrayBluetooth_SetRadio(IN HWND hwndNotify, IN BOOL bOn);
 UINT TrayBluetooth_GetDevices(OUT TRAY_BT_DEVICE *pDevices, IN UINT cMax);
+BOOL TrayBluetooth_SetConnection(IN HWND hwndNotify, IN ULONGLONG ullAddress, IN BOOL bConnect);
+ULONGLONG TrayBluetooth_Changing(VOID);
 VOID TrayMixer_Open(IN const RECT *prcAnchor);
 BOOL TrayAudio_RequestVolume(IN LPCWSTR pszDeviceId, IN INT nPercent, IN INT nMute);
 BOOL TrayAudio_RequestPending(VOID);
@@ -95,6 +98,7 @@ VOID TrayNotifications_SetHideUntil(IN ULONGLONG Tick);
 
 VOID TrayOverflow_Toggle(IN HWND hwndOwner, IN const RECT *prcAnchor, IN HWND hwndPager);
 BOOL TrayOverflow_IsOpen(VOID);
+BOOL TrayOverflow_GetIconRect(IN const struct _TRAYICONLIST *pList, IN HWND hWnd, IN UINT uID, OUT RECT *prcIcon);
 VOID TrayOverflow_Refresh(VOID);
 
 VOID TrayQuickSettings_Toggle(IN HWND hwndOwner, IN const RECT *prcAnchor);
@@ -134,6 +138,7 @@ VOID TfyMediaFree(TFYMEDIA *pMedia);
 BOOL PlasmaTray_ShowApplet(IN HWND hwndOwner, IN const RECT *prcAnchor, IN PLASMA_TRAY_APPLET Applet);
 BOOL PlasmaClock_Toggle(IN const RECT *prcAnchor);
 BOOL PlasmaClock_IsOpen(VOID);
+VOID PlasmaClock_UpdateDate(const SYSTEMTIME &Now);
 VOID PlasmaClock_Destroy(VOID);
 BOOL PlasmaTray_IsOpen(VOID);
 VOID PlasmaTray_Destroy(VOID);

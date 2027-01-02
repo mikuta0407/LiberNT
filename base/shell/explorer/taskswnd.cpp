@@ -2091,7 +2091,7 @@ public:
 
     BOOL UseSmallTaskIcons()
     {
-        return g_TaskbarSettings.bSmallIcons && !IsModernTaskbar();
+        return g_TaskbarSettings.SmallButtons && !IsModernTaskbar();
     }
 
     INT PutTaskIcon(INT Index, HICON Icon)
@@ -2983,7 +2983,7 @@ public:
     {
         PTASK_ITEM TaskItem;
 
-        if (!::IsWindow(hWnd) || m_Tray->IsSpecialHWND(hWnd))
+        if (!::IsWindowVisible(hWnd) || m_Tray->IsSpecialHWND(hWnd))
             return FALSE;
         if (!ShowsTask(hWnd))
         {
@@ -3395,7 +3395,7 @@ public:
         m_HoverIndex = -1;
         TaskPreview_Hide();
 
-        m_IsGroupingEnabled = g_TaskbarSettings.bGroupButtons || IsModernTaskbar();
+        m_IsGroupingEnabled = g_TaskbarSettings.GroupButtons || IsModernTaskbar();
         UpdateTaskGroupLayout();
 
         m_TaskBar.UpdateTbButtonSpacing(m_Tray->IsHorizontal(), m_Theme != NULL);
@@ -3592,6 +3592,7 @@ public:
         case HSHELL_RUDEAPPACTIVATED:
         case HSHELL_WINDOWACTIVATED:
             ::SendMessageW(m_Tray->GetHWND(), TWM_WINDOWACTIVATED, 0, lParam);
+            HandleFullScreenApp(FindRudeApp(NULL));
             OnWindowActivated((HWND)lParam);
             ActivateTask((HWND)lParam);
             if (FindTaskItem((HWND)lParam))
@@ -4790,7 +4791,7 @@ public:
     {
         const RECT *pRect;
         HMONITOR hTargetMonitor;
-        ITrayWindow *pTray;
+        CTaskSwitchWnd *pThis;
     } FULLSCREENDATA, *PFULLSCREENDATA;
 
     // Notify ABN_FULLSCREENAPP for each monitor
@@ -4808,12 +4809,15 @@ public:
             bFullOpening = ::EqualRect(&rc, &rcMon);
         }
 
+        if (!bFullOpening)
+            bFullOpening = pData->pThis->FindRudeApp(NULL, hMonitor) != NULL;
+
         // Notify ABN_FULLSCREENAPP to appbars
-        pData->pTray->NotifyFullScreenToAppBars(hMonitor, bFullOpening);
+        pData->pThis->m_Tray->NotifyFullScreenToAppBars(hMonitor, bFullOpening);
         return TRUE;
     }
 
-    void HandleFullScreenApp(_In_opt_ HWND hwndRude)
+    void HandleFullScreenApp(_In_opt_ HWND hwndRude, _In_ BOOL bActivate = FALSE)
     {
         // Notify ABN_FULLSCREENAPP for every monitor
         RECT rc;
@@ -4823,14 +4827,15 @@ public:
             Data.pRect = &rc;
             Data.hTargetMonitor = ::MonitorFromWindow(hwndRude, MONITOR_DEFAULTTONULL);
         }
-        Data.pTray = m_Tray;
-        ::EnumDisplayMonitors(NULL, NULL, FullScreenEnumProc, (LPARAM)&Data);
+        Data.pThis = this;
+        if (IsMainTaskbar())
+            ::EnumDisplayMonitors(NULL, NULL, FullScreenEnumProc, (LPARAM)&Data);
 
         HWND hwndTray = m_Tray->GetHWND();
         if (!hwndRude && m_bTrayLoweredForRude)
         {
             m_bTrayLoweredForRude = FALSE;
-            if (g_TaskbarSettings.sr.AlwaysOnTop)
+            if (g_TaskbarSettings.Placement.StaysOnTop)
                 ::SendMessageW(hwndTray, TWM_SETZORDER, (WPARAM)HWND_TOPMOST, 0);
         }
 
@@ -4842,15 +4847,22 @@ public:
 
             // Switch to the rude app if necessary
             DWORD exstyle = (DWORD)::GetWindowLongPtrW(hwndRude, GWL_EXSTYLE);
-            if (!(exstyle & WS_EX_TOPMOST) && !SHELL_IsRudeWindowActive(hwndRude))
+            if (bActivate && !(exstyle & WS_EX_TOPMOST) && !SHELL_IsRudeWindowActive(hwndRude))
                 ::SwitchToThisWindow(hwndRude, TRUE);
         }
     }
 
+    /* Each taskbar looks at its own monitor only */
     HWND FindRudeApp(_In_opt_ HWND hwndFirstCheck)
     {
+        return FindRudeApp(hwndFirstCheck, ::MonitorFromWindow(m_Tray->GetHWND(), MONITOR_DEFAULTTONEAREST));
+    }
+
+    HWND FindRudeApp(_In_opt_ HWND hwndFirstCheck, _In_ HMONITOR hMon)
+    {
+        ATLASSERT(hMon != NULL);
+
         // Quick check
-        HMONITOR hMon = MonitorFromWindow(hwndFirstCheck, MONITOR_DEFAULTTONEAREST);
         RUDEAPPDATA data = { hMon, NULL, hwndFirstCheck, this };
         if (::IsWindow(hwndFirstCheck) && !IsRudeEnumProc(hwndFirstCheck, (LPARAM)&data))
             return hwndFirstCheck;
@@ -4883,7 +4895,7 @@ public:
         m_MarkedFullscreen.Remove(hwndTarget);
         if (lParam && ::IsWindow(hwndTarget))
             m_MarkedFullscreen.Add(hwndTarget);
-        HandleFullScreenApp(FindRudeApp(hwndTarget));
+        HandleFullScreenApp(FindRudeApp(hwndTarget), TRUE);
         OnWindowActivated(hwndTarget);
         return 0;
     }
@@ -4904,7 +4916,7 @@ public:
         if (!FindTaskItem(hwndTarget))
             return;
         HWND hwndRude = FindRudeApp(hwndTarget);
-        HandleFullScreenApp(hwndRude);
+        HandleFullScreenApp(hwndRude, TRUE);
     }
 
     LRESULT OnEraseBackground(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -4983,21 +4995,21 @@ public:
         BOOL bSettingsChanged = !newSettings;
         BOOL bWasGroupingEnabled = m_IsGroupingEnabled;
 
-        if (newSettings && newSettings->bGroupButtons != g_TaskbarSettings.bGroupButtons)
+        if (newSettings && newSettings->GroupButtons != g_TaskbarSettings.GroupButtons)
         {
             bSettingsChanged = TRUE;
-            g_TaskbarSettings.bGroupButtons = newSettings->bGroupButtons;
+            g_TaskbarSettings.GroupButtons = newSettings->GroupButtons;
         }
 
-        if (newSettings && newSettings->bSmallIcons != g_TaskbarSettings.bSmallIcons)
+        if (newSettings && newSettings->SmallButtons != g_TaskbarSettings.SmallButtons)
         {
             bSettingsChanged = TRUE;
-            g_TaskbarSettings.bSmallIcons = newSettings->bSmallIcons;
+            g_TaskbarSettings.SmallButtons = newSettings->SmallButtons;
         }
 
         if (bSettingsChanged && !DeferWhileAskingForIcon(uMsg, 0, 0))
         {
-            m_IsGroupingEnabled = g_TaskbarSettings.bGroupButtons || IsModernTaskbar();
+            m_IsGroupingEnabled = g_TaskbarSettings.GroupButtons || IsModernTaskbar();
             UpdateTaskGroupLayout();
             /* Refresh each task item view */
             RefreshWindowList();
@@ -5214,7 +5226,7 @@ public:
     {
         m_Tray = tray;
         m_bMaterial = ShellGetTaskbarMaterial(&m_crMaterial, &m_cyTaskRow);
-        m_IsGroupingEnabled = g_TaskbarSettings.bGroupButtons || IsModernTaskbar();
+        m_IsGroupingEnabled = g_TaskbarSettings.GroupButtons || IsModernTaskbar();
         Create(hWndParent, 0, szRunningApps, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_TABSTOP);
         if (!m_hWnd)
             return E_FAIL;

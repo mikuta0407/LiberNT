@@ -457,6 +457,9 @@ AtaPdoHandleScsiMiniport(
     else
         Status = STATUS_INVALID_PARAMETER;
 
+    if (NT_SUCCESS(Status))
+        Irp->IoStatus.Information = min(BufferSize, IoStack->Parameters.DeviceIoControl.OutputBufferLength);
+
     return Status;
 }
 
@@ -594,6 +597,9 @@ AtaPdoGetDumpInterface(
     PATAPORT_PORT_DATA PortData = DevExt->Device.PortData;
     PATA_DUMP_CONTEXT Dump;
 
+    if (Irp->RequestorMode != KernelMode)
+        return STATUS_INVALID_DEVICE_REQUEST;
+
     if ((Interface == NULL) ||
         (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(*Interface)) ||
         (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*Interface)))
@@ -670,7 +676,7 @@ AtaPdoDeviceControl(
             Status = AtaPdoHandleStorageQueryProperty(DevExt, Irp, IoStack, &ForwardToFdo);
             break;
 
-        case IOCTL_REACTOS_STORAGE_GET_DUMP_INTERFACE:
+        case IOCTL_LIBERNT_STORAGE_GET_DUMP_INTERFACE:
             Status = AtaPdoGetDumpInterface(DevExt, Irp, IoStack);
             break;
 

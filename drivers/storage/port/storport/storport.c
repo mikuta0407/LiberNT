@@ -1207,8 +1207,8 @@ PortDispatchDeviceControl(
             Status = STATUS_SUCCESS;
             break;
 
-        case IOCTL_REACTOS_STORAGE_GET_DUMP_INTERFACE:
-            if (ExtensionType != PdoExtension)
+        case IOCTL_LIBERNT_STORAGE_GET_DUMP_INTERFACE:
+            if (ExtensionType != PdoExtension || Irp->RequestorMode != KernelMode)
             {
                 Status = STATUS_INVALID_DEVICE_REQUEST;
                 break;

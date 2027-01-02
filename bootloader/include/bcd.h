@@ -25,6 +25,7 @@ typedef enum _BCD_ELEMENT
     BcdLibraryInteger_SerialDebuggerPort     = 0x15000013,
     BcdLibraryInteger_SerialDebuggerBaudRate = 0x15000014,
     BcdLibraryString_LoadOptionsString       = 0x12000030,
+    BcdLibraryBoolean_DisableIntegrityChecks = 0x16000048,
 
     BcdOSLoaderDevice_OSDevice               = 0x21000001,
     BcdOSLoaderString_SystemRoot             = 0x22000002,
@@ -54,7 +55,7 @@ typedef enum _BCD_ELEMENT
 
 typedef struct _BCD_OBJECT
 {
-    HCELL_INDEX Elements;
+    ULONG Elements;
     ULONG Type;
 } BCD_OBJECT, *PBCD_OBJECT;
 
@@ -134,17 +135,3 @@ BcdDeleteElement(
 PVOID
 BcdGetStoreImage(
     _Out_ PULONG Size);
-
-HCELL_INDEX
-BlRegSubKey(
-    _In_ PHHIVE Hive,
-    _In_ HCELL_INDEX Key,
-    _In_ PCWSTR Name);
-
-PUCHAR
-BlRegValue(
-    _In_ PHHIVE Hive,
-    _In_ HCELL_INDEX Key,
-    _In_ PCWSTR Name,
-    _Out_ PULONG Type,
-    _Out_ PULONG Length);

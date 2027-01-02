@@ -38,7 +38,7 @@ SetDarkMode(bool dark)
 {
     DwmSettingsWriteColorScheme(dark ? DWM_COLOR_SCHEME_DARK : DWM_COLOR_SCHEME_LIGHT);
     BroadcastSetting(L"ImmersiveColorSet");
-    BroadcastSetting(REACTOS_DWM_SETTINGS_KEY);
+    BroadcastSetting(LIBERNT_DWM_SETTINGS_KEY);
 }
 
 static void
@@ -274,7 +274,7 @@ RestoreDefaultVisualStyle()
     if (IsThemeActive() || !GetWindowsDirectoryW(Windows, _countof(Windows)))
         return;
     SetSystemVisualStyle((std::wstring(Windows) + L"\\Resources\\Themes\\Aero\\aero.msstyles").c_str(),
-                         L"Normal Color", L"Normal Size", 0);
+                         L"NormalColor", L"NormalSize", 0);
 }
 
 static void

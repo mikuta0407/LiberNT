@@ -24,7 +24,6 @@
 #include <ntdddisk.h>
 #include <winerror.h>
 #include <ntstrsafe.h>
-#include <cmlib.h>
 #include <debug.h>
 
 #define DBG_DEFAULT_CHANNEL(Channel)
@@ -82,6 +81,12 @@ PeLoadImage(
     _In_ PDK_DEVICE Device,
     _In_ PCSTR Path,
     _In_ TYPE_OF_MEMORY MemoryType);
+
+BOOLEAN
+PeGetSystemPath(
+    _In_ PCSTR Path,
+    _Out_writes_bytes_(Size) PSTR SystemPath,
+    _In_ SIZE_T Size);
 
 BOOLEAN
 PeLdrAllocateDataTableEntry(

@@ -365,9 +365,9 @@ const struct
 {
     PCWSTR Key;
     PCWSTR Value;
-} ModeValues[] = { { REACTOS_PERSONALIZE_KEY, L"AppsUseLightTheme" },
-                   { REACTOS_PERSONALIZE_KEY, L"SystemUsesLightTheme" },
-                   { REACTOS_DWM_SETTINGS_KEY, REACTOS_DWM_COLOR_SCHEME } };
+} ModeValues[] = { { LIBERNT_PERSONALIZE_KEY, L"AppsUseLightTheme" },
+                   { LIBERNT_PERSONALIZE_KEY, L"SystemUsesLightTheme" },
+                   { LIBERNT_DWM_SETTINGS_KEY, LIBERNT_DWM_COLOR_SCHEME } };
 const INT ModeValueCount = ARRAYSIZE(ModeValues);
 
 void
@@ -1954,7 +1954,7 @@ LntThemeApplySystemTheme(PCWSTR Id)
                 if (GetWindowsDirectoryW(Windows, _countof(Windows)))
                 {
                     std::wstring Aero = std::wstring(Windows) + L"\\Resources\\Themes\\Aero\\aero.msstyles";
-                    Hr = pSetVisualStyle(Aero.c_str(), L"Normal Color", L"Normal Size", UXTAPPLYFLAG_NOBROADCAST);
+                    Hr = pSetVisualStyle(Aero.c_str(), L"NormalColor", L"NormalSize", UXTAPPLYFLAG_NOBROADCAST);
                 }
             }
             CompositionHold::Renew();
