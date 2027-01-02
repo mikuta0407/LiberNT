@@ -102,7 +102,6 @@ W32kGetMouseCapture(VOID)
     return Input != NULL ? (PW32K_WINDOW)Input->Capture : NULL;
 }
 
-static
 PW32K_WINDOW
 W32kMouseTarget(
     _In_opt_ PW32K_DESKTOP Desktop,

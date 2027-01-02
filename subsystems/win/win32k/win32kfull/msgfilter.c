@@ -329,6 +329,19 @@ W32kThreadMessageFilterAllows(
     return FullProcess != NULL && W32kFilterContains(FullProcess->MessageFilter, Message);
 }
 
+BOOLEAN
+W32kInputAccessAllowed(
+    _In_ PW32K_THREAD W32Thread,
+    _In_ PW32K_WINDOW Window)
+{
+    PAGED_CODE();
+    ASSERT(W32kIsUserLocked());
+
+    if (Window->Thread == NULL || !W32kIsLowerIntegrity(W32Thread, Window->Thread))
+        return TRUE;
+    return W32kProcessHasUIAccess(W32Thread->Process->Process);
+}
+
 /* Input the current thread injects reaches a window of higher integrity only when its process has UI access */
 BOOLEAN
 W32kInjectedInputAllowed(
@@ -336,12 +349,7 @@ W32kInjectedInputAllowed(
 {
     PW32K_THREAD Injector = W32kGetCurrentThread();
 
-    PAGED_CODE();
-    ASSERT(W32kIsUserLocked());
-
-    if (Injector == NULL || Window->Thread == NULL || !W32kIsLowerIntegrity(Injector, Window->Thread))
-        return TRUE;
-    return W32kProcessHasUIAccess(Injector->Process->Process);
+    return Injector == NULL || W32kInputAccessAllowed(Injector, Window);
 }
 
 static

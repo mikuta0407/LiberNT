@@ -117,10 +117,30 @@ W32kRunsOnHookThread(
 
 static
 BOOLEAN
+W32kHookSeesInput(
+    _In_ PW32K_HOOK Hook,
+    _In_ const VOID *Data)
+{
+    PW32K_WINDOW Target;
+    BOOLEAN System;
+
+    ASSERT(W32kIsLowLevelHook(Hook->Id));
+    ASSERT(Data != NULL);
+
+    if (Hook->Id == WH_KEYBOARD_LL)
+        Target = W32kKeyTarget(&System);
+    else
+        Target = W32kMouseTarget(Hook->Desktop, ((const MSLLHOOKSTRUCT *)Data)->pt);
+    return Target == NULL || W32kInputAccessAllowed(Hook->Thread, Target);
+}
+
+static
+BOOLEAN
 W32kHookApplies(
     _In_ PW32K_HOOK Hook,
     _In_ PW32K_THREAD W32Thread,
-    _In_ BOOLEAN Global)
+    _In_ BOOLEAN Global,
+    _In_opt_ const VOID *Data)
 {
     if (Hook->Unhooked || Hook->Global != Global)
         return FALSE;
@@ -130,7 +150,8 @@ W32kHookApplies(
         return FALSE;
     if (Global)
         return Hook->Desktop == W32Thread->Desktop &&
-               (W32kIsLowLevelHook(Hook->Id) || !W32kIsLowerIntegrity(Hook->Thread, W32Thread));
+               (W32kIsLowLevelHook(Hook->Id) ? W32kHookSeesInput(Hook, Data) :
+                                               !W32kIsLowerIntegrity(Hook->Thread, W32Thread));
     return Hook->Target == W32Thread;
 }
 
@@ -140,7 +161,8 @@ W32kFindHook(
     _In_ INT Id,
     _In_ PW32K_THREAD W32Thread,
     _In_opt_ PLIST_ENTRY After,
-    _In_ BOOLEAN Global)
+    _In_ BOOLEAN Global,
+    _In_opt_ const VOID *Data)
 {
     PLIST_ENTRY Head = W32K_HOOK_LIST(Id);
     PLIST_ENTRY Link;
@@ -151,7 +173,7 @@ W32kFindHook(
     for (Link = (After != NULL) ? After->Flink : Head->Flink; Link != Head; Link = Link->Flink)
     {
         Hook = CONTAINING_RECORD(Link, W32K_HOOK, Link);
-        if (W32kHookApplies(Hook, W32Thread, Global))
+        if (W32kHookApplies(Hook, W32Thread, Global, Data))
             return Hook;
     }
     return NULL;
@@ -161,11 +183,12 @@ static
 PW32K_HOOK
 W32kFirstHook(
     _In_ INT Id,
-    _In_ PW32K_THREAD W32Thread)
+    _In_ PW32K_THREAD W32Thread,
+    _In_opt_ const VOID *Data)
 {
-    PW32K_HOOK Hook = W32kFindHook(Id, W32Thread, NULL, FALSE);
+    PW32K_HOOK Hook = W32kFindHook(Id, W32Thread, NULL, FALSE, Data);
 
-    return (Hook != NULL) ? Hook : W32kFindHook(Id, W32Thread, NULL, TRUE);
+    return (Hook != NULL) ? Hook : W32kFindHook(Id, W32Thread, NULL, TRUE, Data);
 }
 
 BOOLEAN
@@ -176,24 +199,26 @@ W32kIsHooked(
 
     ASSERT(W32kIsUserLockedExclusive());
     ASSERT(Id >= WH_MIN && Id <= WH_MAX);
+    ASSERT(!W32kIsLowLevelHook(Id));
 
-    return W32Thread != NULL && W32kFirstHook(Id, W32Thread) != NULL;
+    return W32Thread != NULL && W32kFirstHook(Id, W32Thread, NULL) != NULL;
 }
 
 static
 PW32K_HOOK
 W32kNextHook(
     _In_ PW32K_HOOK Hook,
-    _In_ PW32K_THREAD W32Thread)
+    _In_ PW32K_THREAD W32Thread,
+    _In_opt_ const VOID *Data)
 {
     PW32K_HOOK Next;
 
     ASSERT(!IsListEmpty(&Hook->Link));
 
     if (Hook->Global)
-        return W32kFindHook(Hook->Id, W32Thread, &Hook->Link, TRUE);
-    Next = W32kFindHook(Hook->Id, W32Thread, &Hook->Link, FALSE);
-    return (Next != NULL) ? Next : W32kFindHook(Hook->Id, W32Thread, NULL, TRUE);
+        return W32kFindHook(Hook->Id, W32Thread, &Hook->Link, TRUE, Data);
+    Next = W32kFindHook(Hook->Id, W32Thread, &Hook->Link, FALSE, Data);
+    return (Next != NULL) ? Next : W32kFindHook(Hook->Id, W32Thread, NULL, TRUE, Data);
 }
 
 static
@@ -401,7 +426,7 @@ W32kCallNextHook(
 
     if (IsListEmpty(&Hook->Link))
         return 0;
-    Next = W32kNextHook(Hook, W32kGetCurrentThread());
+    Next = W32kNextHook(Hook, W32kGetCurrentThread(), Data);
     if (Next == NULL)
         return 0;
     return W32kCallHook(Next, Code, WParam, LParam, Data, Size, DataUnicode, Reply, ReplySize);
@@ -531,7 +556,7 @@ W32kCallHooks(
 
     if (W32Thread == NULL)
         return 0;
-    Hook = W32kFirstHook(Id, W32Thread);
+    Hook = W32kFirstHook(Id, W32Thread, Data);
     if (Hook == NULL)
         return 0;
     return W32kCallHook(Hook, Code, WParam, LParam, Data, Size, TRUE, Reply, ReplySize);
