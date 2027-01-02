@@ -1322,8 +1322,8 @@ SECURITY_STATUS SEC_ENTRY ntlm_QueryContextAttributesW(PCtxtHandle phContext,
             SecPkgContext_SessionKey *key = pBuffer;
             PNegoHelper helper = (PNegoHelper)phContext->dwLower;
 
-            if (!helper->session_key)
-                return SEC_E_UNSUPPORTED_FUNCTION;
+            if (!helper->crypt.ntlm.a4i)
+                return SEC_E_INVALID_HANDLE;
             key->SessionKey = HeapAlloc(GetProcessHeap(), 0, 16);
             if (!key->SessionKey)
                 return SEC_E_INSUFFICIENT_MEMORY;
