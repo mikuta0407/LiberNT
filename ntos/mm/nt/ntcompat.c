@@ -16,7 +16,6 @@ MMPFNLIST MmStandbyPageListHead;
 MMPFNLIST MmModifiedPageListHead;
 MMPFNLIST MmModifiedNoWritePageListHead;
 MMSUPPORT MmSystemCacheWs;
-MM_MEMORY_CONSUMER MiMemoryConsumers[MC_MAXIMUM];
 PFN_NUMBER MmAvailablePages;
 PFN_NUMBER MmResidentAvailablePages;
 PFN_NUMBER MmLowMemoryThreshold;
@@ -211,10 +210,9 @@ MiSetCfgCallTargetInformation(HANDLE ProcessHandle, ULONG_PTR Count, PMEMORY_RAN
                 ProbeForRead(List.CallTargetInfo, Bytes, TYPE_ALIGNMENT(CFG_CALL_TARGET_INFO));
             }
             Targets = ExAllocatePoolWithQuotaTag(PagedPool | POOL_QUOTA_FAIL_INSTEAD_OF_RAISE, Bytes, 'gCfM');
+            Status = Targets ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
             if (Targets)
                 RtlCopyMemory(Targets, List.CallTargetInfo, Bytes);
-            else
-                Status = STATUS_INSUFFICIENT_RESOURCES;
         }
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -490,9 +488,6 @@ MiIsEcCodeAddress(
 
     _SEH2_TRY
     {
-        if (!MmIsAddressValid(Process->Peb))
-            _SEH2_YIELD(return FALSE);
-
         BitmapBase = Process->Peb->EcCodeBitMap;
         BitmapAddress = (ULONG_PTR)BitmapBase + BitmapOffset;
 
@@ -503,9 +498,6 @@ MiIsEcCodeAddress(
         }
 
         BitmapWord = (volatile ULONGLONG *)BitmapAddress;
-        if (!MmIsAddressValid((PVOID)BitmapWord))
-            _SEH2_YIELD(return FALSE);
-
         IsEcCode = (BOOLEAN)((*BitmapWord & (1ULL << ((AddressValue >> PAGE_SHIFT) & 63))) != 0);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)

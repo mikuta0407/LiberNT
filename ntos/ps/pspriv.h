@@ -19,6 +19,8 @@
 
 #define PSP_MINIMUM_INITIAL_STACK_RESERVE 0x40000
 
+#define PSP_CREATE_THREAD_FLAGS 0x7F
+
 /* How many attributes one creation may carry */
 #define PSP_MAX_ATTRIBUTES 32
 
@@ -80,6 +82,7 @@ typedef struct _PSP_CREATE_ATTRIBUTES
     BOOLEAN HasPreferredNode;
     BOOLEAN Chpe;
     BOOLEAN DuplicateStandardHandles;
+    BOOLEAN KernelMadeStack;
     BOOLEAN HasBnoIsolation;
     UNICODE_STRING BnoPrefix;
     ULONG BnoHandleCount;
@@ -87,15 +90,42 @@ typedef struct _PSP_CREATE_ATTRIBUTES
     UNICODE_STRING CapturedImageName;
 } PSP_CREATE_ATTRIBUTES, *PPSP_CREATE_ATTRIBUTES;
 
+typedef struct _PSP_CREATOR_ACCESS
+{
+    ACCESS_STATE State;
+    AUX_ACCESS_DATA AuxData;
+    ULONG HandleAttributes;
+    KPROCESSOR_MODE AccessMode;
+} PSP_CREATOR_ACCESS, *PPSP_CREATOR_ACCESS;
+
+NTSTATUS
+NTAPI
+PspInsertNewObject(
+    _In_ PVOID Object,
+    _In_ POBJECT_TYPE ObjectType,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _Out_ PPSP_CREATOR_ACCESS Access);
+
+NTSTATUS
+NTAPI
+PspOpenNewObject(
+    _In_ PVOID Object,
+    _In_ POBJECT_TYPE ObjectType,
+    _Inout_ PPSP_CREATOR_ACCESS Access,
+    _Out_ PHANDLE Handle);
+
 NTSTATUS
 NTAPI
 PspCreateImageProcess(
-    _Out_ PHANDLE ProcessHandle,
+    _Outptr_ PEPROCESS *NewProcess,
+    _Out_ PPSP_CREATOR_ACCESS Access,
     _In_ ACCESS_MASK DesiredAccess,
     _In_opt_ POBJECT_ATTRIBUTES ObjectAttributes,
     _In_ HANDLE ParentProcess,
     _In_ ULONG Flags,
     _In_ PVOID Section,
+    _In_ PFILE_OBJECT ImageFile,
     _In_opt_ HANDLE DebugPort,
     _In_opt_ const HANDLE *HandleList,
     _In_ SIZE_T HandleCount,
@@ -135,9 +165,48 @@ PspCaptureAttributes(
 
 NTSTATUS
 NTAPI
+PspCheckThreadAttributes(
+    _In_ PEPROCESS Process,
+    _In_ const PSP_CREATE_ATTRIBUTES *Attributes,
+    _Out_ PGROUP_AFFINITY Affinity);
+
+VOID
+NTAPI
+PspAcquireJobLimits(VOID);
+
+VOID
+NTAPI
+PspReleaseJobLimits(VOID);
+
+KAFFINITY
+NTAPI
+PspQueryJobGroupAffinity(
+    _In_ PEPROCESS Process,
+    _In_ USHORT Group);
+
+BOOLEAN
+NTAPI
+PspIsProcessAffinityAllowed(
+    _In_ PEPROCESS Process,
+    _In_ USHORT Group,
+    _In_ KAFFINITY Affinity);
+
+VOID
+NTAPI
+PspUpdatePebAffinity(
+    _In_ PEPROCESS Process);
+
+VOID
+NTAPI
+PspSetProcessAffinity(
+    _In_ PEPROCESS Process,
+    _In_ KAFFINITY Affinity);
+
+VOID
+NTAPI
 PspApplyThreadAttributes(
     _In_ PETHREAD Thread,
-    _In_ PPSP_CREATE_ATTRIBUTES Attributes);
+    _In_ const PSP_CREATE_ATTRIBUTES *Attributes);
 
 /* The identifier table: one table, both kinds of object */
 
@@ -238,6 +307,7 @@ PspAllocateProcess(
     _In_ KPROCESSOR_MODE PreviousMode,
     _In_opt_ PEPROCESS Parent,
     _In_opt_ PVOID Section,
+    _In_opt_ PFILE_OBJECT ImageFile,
     _In_opt_ PACCESS_TOKEN Token,
     _In_ ULONG Flags,
     _In_ ULONGLONG MitigationOptions,
@@ -329,11 +399,6 @@ PspReturnProcessQuotaSpecifiedPool(
     _In_ PEPROCESS Process,
     _In_ ULONG PoolIndex,
     _In_ SIZE_T Amount);
-
-VOID
-NTAPI
-PspInsertQuotaBlock(
-    _In_ PEPROCESS_QUOTA_BLOCK QuotaBlock);
 
 VOID
 NTAPI
@@ -507,7 +572,8 @@ NTSTATUS
 NTAPI
 PspAddProcessToJobLimits(
     _In_ PEPROCESS Process,
-    _In_ PEJOB Job);
+    _In_ PEJOB Job,
+    _In_ ULONG Limits);
 
 NTSTATUS
 NTAPI
@@ -533,3 +599,39 @@ PspCreateWow64CpuArea(
     _In_ ULONG Eax,
     _In_ ULONG Ebx,
     _In_ ULONG Esp);
+
+/* The object behind a handle, referenced, when the handle has the access */
+FORCEINLINE
+NTSTATUS
+PspReferenceThreadHandle(
+    _In_ HANDLE Handle,
+    _In_ ACCESS_MASK Access,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _Outptr_ PETHREAD *Thread)
+{
+    return ObReferenceObjectByHandle(Handle, Access, PsThreadType, AccessMode, (PVOID *)Thread, NULL);
+}
+
+/* The same for a process */
+FORCEINLINE
+NTSTATUS
+PspReferenceProcessHandle(
+    _In_ HANDLE Handle,
+    _In_ ACCESS_MASK Access,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _Outptr_ PEPROCESS *Process)
+{
+    return ObReferenceObjectByHandle(Handle, Access, PsProcessType, AccessMode, (PVOID *)Process, NULL);
+}
+
+/* The same for a job */
+FORCEINLINE
+NTSTATUS
+PspReferenceJobHandle(
+    _In_ HANDLE Handle,
+    _In_ ACCESS_MASK Access,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _Outptr_ PEJOB *Job)
+{
+    return ObReferenceObjectByHandle(Handle, Access, PsJobType, AccessMode, (PVOID *)Job, NULL);
+}

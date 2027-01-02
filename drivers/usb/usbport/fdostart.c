@@ -29,7 +29,7 @@ USBPORT_FdoStartLowerCompletion(
 static
 NTSTATUS
 USBPORT_FdoStartLower(
-    _In_ PUSBPORT_COMMON_DEVICE_EXTENSION FdoCommonExtension,
+    _In_ PUSBPORT_PNP_OBJECT FdoCommonExtension,
     _Inout_ PIRP Irp)
 {
     KEVENT Event;
@@ -55,23 +55,34 @@ VOID
 USBPORT_FdoStopForRestart(
     _In_ PDEVICE_OBJECT FdoDevice)
 {
-    PUSBPORT_DEVICE_EXTENSION FdoExtension = FdoDevice->DeviceExtension;
-    PUSBPORT_COMMON_DEVICE_EXTENSION FdoCommonExtension = &FdoExtension->CommonExtension;
+    PUSBPORT_CONTROLLER FdoExtension = FdoDevice->DeviceExtension;
+    PUSBPORT_PNP_OBJECT FdoCommonExtension = &FdoExtension->CommonExtension;
 
-    ASSERT(FdoCommonExtension->PnpStateFlags & USBPORT_PNP_STATE_STARTED);
+    ASSERT(FdoCommonExtension->PnpStateFlags & USBPORT_PNP_STARTED);
     ASSERT(FdoExtension->RootHubPdo == NULL);
 
     USBPORT_StopWorkerThread(FdoDevice);
     USBPORT_StopDevice(FdoDevice);
-    if (FdoExtension->Flags & USBPORT_FLAG_REGISTERED_FDO)
+    if (FdoExtension->Flags & USBPORT_HC_LISTED)
         USBPORT_RemoveUSBxFdo(FdoDevice);
 
-    FdoCommonExtension->PnpStateFlags &= ~USBPORT_PNP_STATE_STARTED;
-    FdoCommonExtension->PnpStateFlags |= USBPORT_PNP_STATE_NOT_INIT | USBPORT_PNP_STATE_STOPPED;
+    FdoCommonExtension->PnpStateFlags &= ~USBPORT_PNP_STARTED;
+    FdoCommonExtension->PnpStateFlags |= USBPORT_PNP_NEW | USBPORT_PNP_STOPPED;
 
     ASSERT(FdoExtension->TimerFlags == 0);
     ASSERT(!(FdoExtension->MiniPortFlags & USBPORT_MPFLAG_INTERRUPTS_ENABLED));
-    ASSERT(!(FdoExtension->Flags & USBPORT_FLAG_REGISTERED_FDO));
+    ASSERT(!(FdoExtension->Flags & USBPORT_HC_LISTED));
+}
+
+static
+NTSTATUS
+USBPORT_FdoEndStart(
+    _Inout_ PIRP Irp,
+    _In_ NTSTATUS Outcome)
+{
+    Irp->IoStatus.Status = Outcome;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return Outcome;
 }
 
 /* A start can reach a started controller with another resource set (IRP_MN_START_DEVICE documentation) */
@@ -81,8 +92,8 @@ USBPORT_FdoStartDevice(
     _In_ PDEVICE_OBJECT FdoDevice,
     _Inout_ PIRP Irp)
 {
-    PUSBPORT_DEVICE_EXTENSION FdoExtension = FdoDevice->DeviceExtension;
-    PUSBPORT_COMMON_DEVICE_EXTENSION FdoCommonExtension = &FdoExtension->CommonExtension;
+    PUSBPORT_CONTROLLER FdoExtension = FdoDevice->DeviceExtension;
+    PUSBPORT_PNP_OBJECT FdoCommonExtension = &FdoExtension->CommonExtension;
     PUSBPORT_REGISTRATION_PACKET Packet = &FdoExtension->MiniPortInterface->Packet;
     NTSTATUS Status;
 
@@ -90,48 +101,43 @@ USBPORT_FdoStartDevice(
     ASSERT(IoGetCurrentIrpStackLocation(Irp)->MajorFunction == IRP_MJ_PNP);
     ASSERT(IoGetCurrentIrpStackLocation(Irp)->MinorFunction == IRP_MN_START_DEVICE);
 
-    if (FdoCommonExtension->PnpStateFlags & USBPORT_PNP_STATE_STARTED)
+    if (FdoCommonExtension->PnpStateFlags & USBPORT_PNP_STARTED)
     {
         if (FdoExtension->RootHubPdo != NULL)
         {
             /* FIXME: a controller whose root hub is enumerated does not restart on a new resource set; the start fails and the device is removed */
             DPRINT1("USBPORT_FdoStartDevice: root hub %p is enumerated, refusing the restart\n", FdoExtension->RootHubPdo);
-            Irp->IoStatus.Status = STATUS_INVALID_DEVICE_STATE;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_INVALID_DEVICE_STATE;
+            return USBPORT_FdoEndStart(Irp, STATUS_INVALID_DEVICE_STATE);
         }
 
         USBPORT_FdoStopForRestart(FdoDevice);
     }
 
-    ASSERT(!(FdoCommonExtension->PnpStateFlags & USBPORT_PNP_STATE_STARTED));
-    ASSERT(!(FdoExtension->TimerFlags & USBPORT_TMFLAG_TIMER_QUEUED));
+    ASSERT(!(FdoCommonExtension->PnpStateFlags & USBPORT_PNP_STARTED));
+    ASSERT(!(FdoExtension->TimerFlags & USBPORT_TIMER_RUNS));
 
     Status = USBPORT_FdoStartLower(FdoCommonExtension, Irp);
 
     if (NT_SUCCESS(Status))
     {
-        Status = USBPORT_ParseResources(FdoDevice, Irp, &FdoExtension->UsbPortResources);
+        Status = USBPORT_ParseResources(FdoDevice, Irp, &FdoExtension->HcResources);
         if (NT_SUCCESS(Status))
-            Status = USBPORT_StartDevice(FdoDevice, &FdoExtension->UsbPortResources);
+            Status = USBPORT_StartDevice(FdoDevice, &FdoExtension->HcResources);
 
         if (!NT_SUCCESS(Status))
-            FdoCommonExtension->PnpStateFlags |= USBPORT_PNP_STATE_STOPPED;
+            FdoCommonExtension->PnpStateFlags |= USBPORT_PNP_STOPPED;
     }
 
     if (NT_SUCCESS(Status))
     {
-        FdoCommonExtension->PnpStateFlags &= ~(USBPORT_PNP_STATE_NOT_INIT | USBPORT_PNP_STATE_STOPPED);
-        FdoCommonExtension->PnpStateFlags |= USBPORT_PNP_STATE_STARTED;
-        FdoCommonExtension->DevicePowerState = PowerDeviceD0;
+        ULONG StateFlags = FdoCommonExtension->PnpStateFlags | USBPORT_PNP_STARTED;
 
-        if (Packet->MiniPortFlags & USB_MINIPORT_FLAGS_USB2)
-            USBPORT_AddUSB2Fdo(FdoDevice);
-        else
-            USBPORT_AddUSB1Fdo(FdoDevice);
+        FdoCommonExtension->DevicePowerState = PowerDeviceD0;
+        FdoCommonExtension->PnpStateFlags = StateFlags & ~(USBPORT_PNP_STOPPED | USBPORT_PNP_NEW);
+
+        /* A USB 2 controller is paired with the USB 1 controllers that serve its ports */
+        ((Packet->MiniPortFlags & USB_MINIPORT_FLAGS_USB2) ? USBPORT_AddUSB2Fdo : USBPORT_AddUSB1Fdo)(FdoDevice);
     }
 
-    Irp->IoStatus.Status = Status;
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return Status;
+    return USBPORT_FdoEndStart(Irp, Status);
 }
