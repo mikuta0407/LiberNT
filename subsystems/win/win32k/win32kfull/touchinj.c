@@ -26,6 +26,7 @@
     (W32K_TOUCH_STATE_FLAGS | POINTER_FLAG_NEW | POINTER_FLAG_PRIMARY | POINTER_FLAG_CONFIDENCE | POINTER_FLAG_CANCELED)
 #define W32K_TOUCH_MASKS (TOUCH_MASK_CONTACTAREA | TOUCH_MASK_ORIENTATION | TOUCH_MASK_PRESSURE)
 #define W32K_TOUCH_MAX_ORIENTATION 359
+#define W32K_TOUCH_FULL_CIRCLE 360
 #define W32K_TOUCH_MAX_PRESSURE 1024
 
 typedef struct _W32K_TOUCH_POINT
@@ -359,8 +360,8 @@ W32kCheckTouchFrame(
         if (Info->ptPixelLocation.x < Desktop.left || Info->ptPixelLocation.x >= Desktop.right ||
             Info->ptPixelLocation.y < Desktop.top || Info->ptPixelLocation.y >= Desktop.bottom)
             return ERROR_INVALID_PARAMETER;
-        if ((Contacts[Index].touchMask & ~W32K_TOUCH_MASKS) != 0 ||
-            ((Contacts[Index].touchMask & TOUCH_MASK_ORIENTATION) && Contacts[Index].orientation > W32K_TOUCH_MAX_ORIENTATION))
+        if ((Contacts[Index].touchMask & TOUCH_MASK_ORIENTATION) &&
+            Contacts[Index].orientation > W32K_TOUCH_MAX_ORIENTATION)
             return ERROR_INVALID_PARAMETER;
         for (Other = 0; Other < Index; Other++)
         {
@@ -490,6 +491,45 @@ W32kApplyTouchFrame(
 /* A contact that a frame leaves out has ended */
 static
 VOID
+W32kCenterExtent(
+    _In_ LONG Center,
+    _In_ LONG First,
+    _In_ LONG Last,
+    _Out_ PLONG Low,
+    _Out_ PLONG High)
+{
+    LONGLONG Extent = (LONGLONG)Last - First;
+    LONG Half;
+
+    if (Extent < 0)
+        Extent = -Extent;
+    Half = (LONG)(min(Extent, MAXLONG) / 2);
+    *Low = Center - Half;
+    *High = Center + ((Extent == 1) ? 1 : Half);
+}
+
+static
+VOID
+W32kSetInjectedValues(
+    _In_ const POINTER_TOUCH_INFO *Info,
+    _Inout_ PW32K_TOUCH_CONTACT Contact)
+{
+    RECT Area = { 0, 0, 0, 0 };
+
+    Contact->Mask = W32K_TOUCH_MASKS;
+    if (Info->touchMask & TOUCH_MASK_CONTACTAREA)
+        Area = Info->rcContact;
+    W32kCenterExtent(Contact->Point.x, Area.left, Area.right, &Contact->Area.left, &Contact->Area.right);
+    W32kCenterExtent(Contact->Point.y, Area.top, Area.bottom, &Contact->Area.top, &Contact->Area.bottom);
+
+    Contact->Orientation = (Info->touchMask & TOUCH_MASK_ORIENTATION) ? Info->orientation : 0;
+    if (Contact->Orientation == W32K_TOUCH_MAX_ORIENTATION)
+        Contact->Orientation = W32K_TOUCH_FULL_CIRCLE;
+    Contact->Pressure = (Info->touchMask & TOUCH_MASK_PRESSURE) ? min(Info->pressure, W32K_TOUCH_MAX_PRESSURE) : 0;
+}
+
+static
+VOID
 W32kApplyTouchContacts(
     _Inout_ PW32K_TOUCH_INJECTION Injection,
     _In_reads_(Count) const POINTER_TOUCH_INFO *Contacts,
@@ -523,10 +563,7 @@ W32kApplyTouchContacts(
         Frame[Index].Point = Info->pointerInfo.ptPixelLocation;
         Frame[Index].InContact = NextStates[Index] == W32K_TOUCH_CONTACT;
         Frame[Index].Confidence = TRUE;
-        Frame[Index].Mask = Info->touchMask;
-        Frame[Index].Area = Info->rcContact;
-        Frame[Index].Orientation = Info->orientation;
-        Frame[Index].Pressure = Info->pressure;
+        W32kSetInjectedValues(Info, &Frame[Index]);
     }
     W32kProcessTouchFrame(Injection->Source, W32Thread != NULL ? W32Thread->Desktop : W32kGetInputDesktop(), Frame, Count);
 }

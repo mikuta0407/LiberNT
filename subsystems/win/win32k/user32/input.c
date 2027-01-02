@@ -650,13 +650,40 @@ BOOL WINAPI GetPointerPenInfoHistory( UINT32 id, UINT32 *count, POINTER_PEN_INFO
     return NtUserGetPointerInfoList( id, PT_PEN, 0, 0, sizeof(*info), count, &pointers, info );
 }
 
+BOOL get_pointer_frame( UINT32 id, POINTER_INPUT_TYPE type, SIZE_T size, UINT32 *entries, UINT32 *count, void *info )
+{
+    UINT32 capacity, total = 0, one = 1;
+    void *frame;
+    BOOL ret;
+
+    if (!entries || !count || !info || !*count)
+        return NtUserGetPointerInfoList( id, type, 0, 0, size, entries, count, info );
+
+    capacity = *count;
+    if (!NtUserGetPointerInfoList( id, type, 0, 0, size, &one, &total, NULL )) return FALSE;
+    if (capacity >= total) return NtUserGetPointerInfoList( id, type, 0, 0, size, entries, count, info );
+
+    if (!(frame = HeapAlloc( GetProcessHeap(), 0, total * size )))
+    {
+        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+        return FALSE;
+    }
+    if ((ret = NtUserGetPointerInfoList( id, type, 0, 0, size, entries, &total, frame )))
+    {
+        memcpy( info, frame, min( capacity, total ) * size );
+        *count = total;
+    }
+    HeapFree( GetProcessHeap(), 0, frame );
+    return ret;
+}
+
 BOOL WINAPI GetPointerFrameTouchInfo( UINT32 id, UINT32 *count, POINTER_TOUCH_INFO *info )
 {
     UINT32 entries = 1;
 
     TRACE( "id %u, count %p, info %p\n", id, count, info );
 
-    return NtUserGetPointerInfoList( id, PT_TOUCH, 0, 0, sizeof(*info), &entries, count, info );
+    return get_pointer_frame( id, PT_TOUCH, sizeof(*info), &entries, count, info );
 }
 
 BOOL WINAPI GetPointerFramePenInfo( UINT32 id, UINT32 *count, POINTER_PEN_INFO *info )
@@ -665,19 +692,19 @@ BOOL WINAPI GetPointerFramePenInfo( UINT32 id, UINT32 *count, POINTER_PEN_INFO *
 
     TRACE( "id %u, count %p, info %p\n", id, count, info );
 
-    return NtUserGetPointerInfoList( id, PT_PEN, 0, 0, sizeof(*info), &entries, count, info );
+    return get_pointer_frame( id, PT_PEN, sizeof(*info), &entries, count, info );
 }
 
 BOOL WINAPI GetPointerFrameTouchInfoHistory( UINT32 id, UINT32 *entries, UINT32 *pointers, POINTER_TOUCH_INFO *info )
 {
     TRACE( "id %u, entries %p, pointers %p, info %p\n", id, entries, pointers, info );
-    return NtUserGetPointerInfoList( id, PT_TOUCH, 0, 0, sizeof(*info), entries, pointers, info );
+    return get_pointer_frame( id, PT_TOUCH, sizeof(*info), entries, pointers, info );
 }
 
 BOOL WINAPI GetPointerFramePenInfoHistory( UINT32 id, UINT32 *entries, UINT32 *pointers, POINTER_PEN_INFO *info )
 {
     TRACE( "id %u, entries %p, pointers %p, info %p\n", id, entries, pointers, info );
-    return NtUserGetPointerInfoList( id, PT_PEN, 0, 0, sizeof(*info), entries, pointers, info );
+    return get_pointer_frame( id, PT_PEN, sizeof(*info), entries, pointers, info );
 }
 
 

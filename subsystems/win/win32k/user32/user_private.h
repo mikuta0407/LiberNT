@@ -67,6 +67,8 @@ extern HDC get_display_dc(void);
 extern void release_display_dc( HDC hdc );
 extern void *get_hook_proc( void *proc, const WCHAR *module, HMODULE *free_module );
 extern DWORD get_input_codepage( void );
+extern BOOL get_pointer_frame( UINT32 id, POINTER_INPUT_TYPE type, SIZE_T size, UINT32 *entries, UINT32 *count,
+                               void *info );
 extern BOOL map_wparam_AtoW( UINT message, WPARAM *wparam, enum wm_char_mapping mapping );
 extern HPEN SYSCOLOR_GetPen( INT index );
 extern HBRUSH SYSCOLOR_Get55AABrush(void);

@@ -465,14 +465,14 @@ BOOL WINAPI GetPointerFrameInfo( UINT32 id, UINT32 *count, POINTER_INFO *info )
 
     TRACE( "id %u, count %p, info %p\n", id, count, info );
 
-    return NtUserGetPointerInfoList( id, PT_POINTER, 0, 0, sizeof(*info), &entries, count, info );
+    return get_pointer_frame( id, PT_POINTER, sizeof(*info), &entries, count, info );
 }
 
 BOOL WINAPI GetPointerFrameInfoHistory( UINT32 id, UINT32 *entries, UINT32 *pointers, POINTER_INFO *info )
 {
     TRACE( "id %u, entries %p, pointers %p, info %p\n", id, entries, pointers, info );
 
-    return NtUserGetPointerInfoList( id, PT_POINTER, 0, 0, sizeof(*info), entries, pointers, info );
+    return get_pointer_frame( id, PT_POINTER, sizeof(*info), entries, pointers, info );
 }
 
 LRESULT WINAPI ImeWndProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam )
