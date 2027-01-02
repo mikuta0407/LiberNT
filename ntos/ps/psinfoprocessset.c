@@ -467,12 +467,7 @@ NtSetInformationProcess(
         Access = PROCESS_SET_LIMITED_INFORMATION;
     }
 
-    Status = ObReferenceObjectByHandle(ProcessHandle,
-                                       Access,
-                                       PsProcessType,
-                                       PreviousMode,
-                                       (PVOID*)&Process,
-                                       NULL);
+    Status = PspReferenceProcessHandle(ProcessHandle, Access, PreviousMode, &Process);
     if (!NT_SUCCESS(Status)) return Status;
 
     switch (ProcessInformationClass)
@@ -612,7 +607,7 @@ NtSetInformationProcess(
                 break;
             }
 
-            KeSetAffinityProcess(&Process->Pcb, (KAFFINITY)Pointer);
+            PspSetProcessAffinity(Process, (KAFFINITY)Pointer);
             ExReleaseRundownProtection(&Process->RundownProtect);
             Status = STATUS_SUCCESS;
             break;
