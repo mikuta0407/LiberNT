@@ -144,6 +144,7 @@ struct console
     unsigned int           edition_mode;        /* index to edition mode flavors */
 #ifdef __LIBERNT__
     BOOL                   insert_mode;         /* insert mode, kept apart from the reported mode */
+    BOOL                   has_focus;           /* the console window has the keyboard focus */
 #endif
     unsigned int           input_cp;            /* console input codepage */
     unsigned int           output_cp;           /* console output codepage */
@@ -169,6 +170,8 @@ struct console
     unsigned int           history_capacity;
     unsigned int           history_buffer_size;
     unsigned int           history_buffer_count;
+    HANDLE                 close_event;         /* set once every process was told that the console closes */
+    BOOL                   stopped;             /* the main loop has ended */
 #endif
 };
 
@@ -248,9 +251,12 @@ int break_wide_cell( struct screen_buffer *screen_buffer, unsigned int index );
 unsigned int put_char_cells( struct screen_buffer *screen_buffer, unsigned int index, WCHAR lead, WCHAR trail,
                              unsigned short attr, unsigned int width );
 BOOL vt_translate_key( struct console *console, const INPUT_RECORD *record );
+#define WIN32_INPUT_MAX_LENGTH 64
+unsigned int parse_win32_input( const WCHAR *buf, size_t size, INPUT_RECORD *record, BOOL *partial );
 void set_history_buffer_size( struct console *console, unsigned int size );
 BOOL vt_translate_mouse( struct console *console, UINT msg, WPARAM wparam, LPARAM lparam );
 void vt_focus_event( struct console *console, BOOL focused );
+void set_processes_foreground( struct console *console, BOOL foreground );
 void vt_bracket_paste( struct console *console, BOOL begin );
 #endif
 
@@ -262,6 +268,9 @@ void init_message_window( struct console *console );
 void update_window_region( struct console *console, const RECT *update );
 void update_window_config( struct console *console, BOOL delay );
 void teardown_window( struct console *console );
+#ifdef __LIBERNT__
+BOOL close_console( struct console *console );
+#endif
 #ifdef __LIBERNT__
 void set_window_quick_edit( struct console *console, BOOL enable );
 void update_window_title( struct console *console );

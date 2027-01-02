@@ -5,8 +5,8 @@ function(add_bootvid _target _configfile)
     spec2def(${_target}.dll bootvid.spec ADD_IMPORTLIB)
 
     # Set default values for the version resource file
-    set(REACTOS_STR_INTERNAL_NAME "$<TARGET_NAME:${_target}>")
-    set(REACTOS_STR_ORIGINAL_FILENAME "$<TARGET_FILE_NAME:${_target}>")
+    set(LIBERNT_STR_INTERNAL_NAME "$<TARGET_NAME:${_target}>")
+    set(LIBERNT_STR_ORIGINAL_FILENAME "$<TARGET_FILE_NAME:${_target}>")
 
     # Include the per-target definitions (COMPILE_DEFINITIONS, MODULE_HEADER, and SOURCE)
     include(${_configfile})
@@ -46,7 +46,7 @@ function(add_bootvid _target _configfile)
     add_importlibs(${_target} ntoskrnl hal)
     add_dependencies(${_target} psdk)
 
-    add_cd_file(TARGET ${_target} DESTINATION reactos/system32 NO_CAB FOR all)
+    add_cd_file(TARGET ${_target} DESTINATION libernt/system32 NO_CAB FOR all)
 endfunction()
 
 if((ARCH STREQUAL "i386") OR (ARCH STREQUAL "amd64"))

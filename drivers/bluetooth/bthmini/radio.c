@@ -97,6 +97,11 @@ BthRadioFreeRemotes(
     _In_ PBTHMINI_DEVICE Dev)
 {
     BthConnCancelAll(Dev);
+    Dev->LeConnectPending = NULL;
+    Dev->LeInitiator = LE_INITIATOR_IDLE;
+    Dev->LeConnectCancelled = FALSE;
+    Dev->LeConnectDeadline = 0;
+    Dev->LeAutoConnectAfter = 0;
     while (!IsListEmpty(&Dev->Remotes))
     {
         PBTHMINI_REMOTE Remote = CONTAINING_RECORD(RemoveHeadList(&Dev->Remotes), BTHMINI_REMOTE, Link);
@@ -721,6 +726,12 @@ BthRadioDeviceControl(
 
         case IOCTL_BTHMINI_SET_LOCAL_SERVICE:
             Status = BthEnumSetLocalService(Dev, Request);
+            break;
+
+        case IOCTL_BTHMINI_SET_CONNECTION:
+            Status = BthConnSetConnection(Dev, Request);
+            if (Status == STATUS_PENDING)
+                return;
             break;
 
         case IOCTL_WINEBTH_RADIO_SET_FLAG:

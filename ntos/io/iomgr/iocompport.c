@@ -184,10 +184,10 @@ IoSetIoCompletion(
     Packet = IopAllocateMiniPacket(Quota);
     if (Packet == NULL) return STATUS_INSUFFICIENT_RESOURCES;
 
-    Packet->KeyContext = KeyContext;
-    Packet->ApcContext = ApcContext;
-    Packet->IoStatus = IoStatus;
     Packet->IoStatusInformation = IoStatusInformation;
+    Packet->IoStatus = IoStatus;
+    Packet->ApcContext = ApcContext;
+    Packet->KeyContext = KeyContext;
 
     /* A packet charged to a process and left on a port nobody can read would keep that process alive */
     if (!IopInsertPortEntry((PKQUEUE)IoCompletion, &Packet->ListEntry))
@@ -283,18 +283,8 @@ NtCreateIoCompletion(
 
     PAGED_CODE();
 
-    if (PreviousMode != KernelMode)
-    {
-        _SEH2_TRY
-        {
-            ProbeForWriteHandle(IoCompletionHandle);
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            _SEH2_YIELD(return _SEH2_GetExceptionCode());
-        }
-        _SEH2_END;
-    }
+    Status = ExProbeOutput(PreviousMode, IoCompletionHandle);
+    if (!NT_SUCCESS(Status)) return Status;
 
     Status = ObCreateObject(PreviousMode,
                             IoCompletionType,
@@ -352,18 +342,8 @@ NtOpenIoCompletion(
 
     PAGED_CODE();
 
-    if (PreviousMode != KernelMode)
-    {
-        _SEH2_TRY
-        {
-            ProbeForWriteHandle(IoCompletionHandle);
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            _SEH2_YIELD(return _SEH2_GetExceptionCode());
-        }
-        _SEH2_END;
-    }
+    Status = ExProbeOutput(PreviousMode, IoCompletionHandle);
+    if (!NT_SUCCESS(Status)) return Status;
 
     Status = ObOpenObjectByName(ObjectAttributes,
                                 IoCompletionType,
@@ -424,26 +404,22 @@ NtQueryIoCompletion(
 
     if (PreviousMode != KernelMode)
     {
+        Status = STATUS_SUCCESS;
         _SEH2_TRY
         {
-            ProbeForWrite(IoCompletionInformation,
-                          sizeof(IO_COMPLETION_BASIC_INFORMATION),
-                          sizeof(ULONG));
+            ProbeForWrite(IoCompletionInformation, sizeof(IO_COMPLETION_BASIC_INFORMATION), sizeof(ULONG));
             if (ResultLength != NULL) ProbeForWriteUlong(ResultLength);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+            Status = _SEH2_GetExceptionCode();
         }
         _SEH2_END;
+        if (!NT_SUCCESS(Status)) return Status;
     }
 
-    Status = ObReferenceObjectByHandle(IoCompletionHandle,
-                                       IO_COMPLETION_QUERY_STATE,
-                                       IoCompletionType,
-                                       PreviousMode,
-                                       (PVOID *)&Queue,
-                                       NULL);
+    Status = ObReferenceObjectByHandle(IoCompletionHandle, IO_COMPLETION_QUERY_STATE, IoCompletionType,
+                                       PreviousMode, (PVOID *)&Queue, NULL);
     if (!NT_SUCCESS(Status)) return Status;
 
     Depth = KeReadStateQueue(Queue);
@@ -767,6 +743,7 @@ NtRemoveIoCompletionEx(
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     LARGE_INTEGER CapturedTimeout;
     IO_STATUS_BLOCK KernelIosb;
+    SIZE_T Size;
     ULONG Removed = 0;
     PLIST_ENTRY Entry;
     NTSTATUS Status;
@@ -778,13 +755,20 @@ NtRemoveIoCompletionEx(
 
     if (Count == 0) return STATUS_INVALID_PARAMETER;
 
+    /* The size of the record array is told in 32 bits; a count whose size does not fit them is invalid */
+    if (PreviousMode != KernelMode &&
+        Count > MAXULONG / sizeof(FILE_IO_COMPLETION_INFORMATION))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Size = (SIZE_T)Count * sizeof(FILE_IO_COMPLETION_INFORMATION);
+
     if (PreviousMode != KernelMode)
     {
         _SEH2_TRY
         {
-            ProbeForWrite(IoCompletionInformation,
-                          Count * sizeof(FILE_IO_COMPLETION_INFORMATION),
-                          sizeof(ULONG_PTR));
+            ProbeForWrite(IoCompletionInformation, Size, sizeof(ULONG_PTR));
             ProbeForWriteUlong(NumEntriesRemoved);
 
             if (Timeout != NULL)

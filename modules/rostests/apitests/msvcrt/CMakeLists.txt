@@ -205,6 +205,7 @@ list(APPEND SOURCE_CRT_TESTS
     ../crt/_mbsnset_s.c
     ../crt/_mbsnbset_s.c
     ../crt/_mbsncat_s.c
+    ../ucrtbase/fpcontrol_native.c
 )
 
 if(ARCH STREQUAL "i386")
@@ -214,8 +215,12 @@ if(ARCH STREQUAL "i386")
         ../crt/__getmainargs.c # FIXME: Moved here because it doesn't work on x64
         libm_sse2_precise.c
     )
+    list(APPEND SOURCE_CRT_TESTS
+        fdivbug.c
+    )
     list(APPEND ASM_SOURCE_CRT_TESTS
         ../crt/i386/setjmp_helper.s
+        i386/fdivbug_helper.s
     )
 elseif(ARCH STREQUAL "amd64")
     list(APPEND SOURCE_CRT_TESTS
@@ -236,6 +241,7 @@ list(APPEND SOURCE
     ${SOURCE_CRT_TESTS}
     ${crt_asm}
     _set_FMA3_enable.c
+    AlignedSize.c
     CommandLine.c
     ExitFlush.c
     Msvcr120Errno.c
@@ -246,12 +252,13 @@ list(APPEND SOURCE
     ProcessHeap.c
     splitpath.c
     StartupHostCheck.c
+    TimeZoneNames.c
     testlist.c)
 
 add_executable(msvcrt_apitest ${SOURCE})
 add_dependencies(msvcrt_apitest asm)
 target_compile_definitions(msvcrt_apitest PRIVATE TEST_MSVCRT TEST_DLL_NAME="msvcrt.dll")
-target_include_directories(msvcrt_apitest PRIVATE ${REACTOS_SOURCE_DIR}/sdk/lib/crt/startup)
+target_include_directories(msvcrt_apitest PRIVATE ${LIBERNT_SOURCE_DIR}/sdk/lib/crt/startup)
 target_link_libraries(msvcrt_apitest wine ${PSEH_LIB})
 set_module_type(msvcrt_apitest win32cui)
 add_importlibs(msvcrt_apitest msvcrt kernel32 ntdll)

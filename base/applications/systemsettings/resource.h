@@ -885,6 +885,12 @@
 #define IDS_TASKBAR_APPS_MAIN_WINDOW   1017
 #define IDS_TASKBAR_APPS_WINDOW        1018
 #define IDS_DISCONNECT_DISPLAY         1019
+#define IDS_PREFERRED_LANGUAGES        1070
+#define IDS_ADD_LANGUAGE               1071
+#define IDS_ADD_LANGUAGE_DESC          1072
+#define IDS_PAGE_LANGUAGE_OPTIONS      1073
+#define IDS_REMOVE_LANGUAGE            1074
+#define IDS_REMOVE_LANGUAGE_DESC       1075
 
 #define IDS_NETWORK_SERVICES           1024
 #define IDS_VPN_UNAVAILABLE            1025
@@ -918,4 +924,5 @@
 #define IDS_NET_DNS                    1054
 #define IDS_NET_INTERNET               1055
 #define IDS_NET_COUNT                  1056
+#define IDS_BT_CONNECTING              1076
 #define IDR_OPENH264_LICENSE           2001

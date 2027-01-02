@@ -1,0 +1,4 @@
+#define LIBERNT_STR_FILE_DESCRIPTION  "LiberNT Print Spooler Service"
+#define LIBERNT_STR_INTERNAL_NAME     "spoolsv"
+#define LIBERNT_STR_ORIGINAL_FILENAME "spoolsv.exe"
+#include <libernt/version.rc>

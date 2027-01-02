@@ -78,10 +78,15 @@ DwmFrameButtonGeneration(VOID)
 static ULONG
 DwmFrameButtonState(const DWM_WIN *Window, ULONG Button)
 {
-    return Window->CaptionState &
-           (DWM_CAPTION_STATE_HOT(Button) | DWM_CAPTION_STATE_PRESSED(Button) |
-            DWM_CAPTION_STATE_DISABLED(Button) | DWM_CAPTION_STATE_RESTORE |
-            DWM_CAPTION_STATE_TOOLWINDOW);
+    ULONG Mask = DWM_CAPTION_STATE_HOT(Button) | DWM_CAPTION_STATE_PRESSED(Button) |
+                 DWM_CAPTION_STATE_DISABLED(Button) | DWM_CAPTION_STATE_RESTORE |
+                 DWM_CAPTION_STATE_TOOLWINDOW;
+
+    /* A close button without the other two has its own shape */
+    if (Button == DWM_CAPTION_BUTTON_CLOSE)
+        Mask |= DWM_CAPTION_STATE_DISABLED(DWM_CAPTION_BUTTON_MAXIMIZE) |
+                DWM_CAPTION_STATE_DISABLED(DWM_CAPTION_BUTTON_MINIMIZE);
+    return Window->CaptionState & Mask;
 }
 
 static void
@@ -494,6 +499,12 @@ DwmFrameFillColor(const DWM_WIN *Window, COLORREF *Color)
          Window->BackdropRegion != 0))
     {
         return FALSE;
+    }
+    if ((Window->ChromeFlags & DWM_CHROME_OPAQUE_PAINT) == 0)
+    {
+        *Color = (Window->LayerFlags & DWM_WINDOW_DARK) == 0 ? RGB(255, 255, 255) :
+                 (Window->LayerFlags & DWM_WINDOW_ACTIVE) != 0 ? RGB(0, 0, 0) : RGB(43, 43, 43);
+        return TRUE;
     }
     *Color = GetSysColor((Window->LayerFlags & DWM_WINDOW_ACTIVE) != 0 ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION);
     return TRUE;
