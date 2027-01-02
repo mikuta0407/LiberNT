@@ -193,6 +193,9 @@ VOID NTAPI IopFreeIrpKernelApc(_In_ PKAPC Apc);
 VOID NTAPI IopAbortIrpKernelApc(_In_ PKAPC Apc);
 VOID IopCompleteDeferredIrp(_In_ PIRP Irp, _In_opt_ PFILE_OBJECT FileObject);
 NTSTATUS IopSetDeviceResources(_Inout_ PDEVICE_NODE DeviceNode, _In_ PCM_RESOURCE_LIST Raw);
+NTSTATUS IopReassignDeviceResources(_Inout_ PDEVICE_NODE DeviceNode, _Out_ PCM_RESOURCE_LIST *Raw, _Out_ PCM_RESOURCE_LIST *Translated);
+VOID IopRestoreDeviceResources(_Inout_ PDEVICE_NODE DeviceNode, _Inout_ PCM_RESOURCE_LIST *Raw, _Inout_ PCM_RESOURCE_LIST *Translated);
+VOID IopReleaseDeviceLists(_Inout_ PCM_RESOURCE_LIST *Raw, _Inout_ PCM_RESOURCE_LIST *Translated);
 BOOLEAN NTAPI WmiInitialize(VOID);
 VOID IopFreeReserveIrp(_In_ CCHAR PriorityBoost);
 PIOP_IRP_EXTENSION IopGetIrpExtension(_In_ PIRP Irp, _In_ BOOLEAN Allocate);
@@ -406,7 +409,9 @@ BOOLEAN IopCheckSafeBootDriver(_In_ HANDLE ServiceHandle, _In_ PUNICODE_STRING S
 BOOLEAN IopIsSafeBootDeviceClass(_In_ PUNICODE_STRING ClassGuid);
 NTSTATUS IopLoadDriverForDevice(_In_ HANDLE ServiceHandle, _In_ BOOLEAN SafeBootClassAllowed,
                                 _Out_ PDRIVER_OBJECT *DriverObject, _Out_ PBOOLEAN EntryFailed);
-BOOLEAN NTAPI IopConfigureDeviceFromDriverDatabase(_In_ PDEVICE_NODE DeviceNode);
+BOOLEAN NTAPI IopConfigureDeviceFromDriverDatabase(_In_ PDEVICE_NODE DeviceNode, _In_ BOOLEAN IdsChanged,
+                                                   _In_ BOOLEAN Requested);
+BOOLEAN IopRequestDriverChoice(_In_ HANDLE InstanceKey, _Inout_ PBOOLEAN Requested);
 VOID IopEnsureDeviceDriverKey(_In_ HANDLE InstanceKey);
 
 extern LIST_ENTRY DriverReinitListHead;
@@ -495,6 +500,10 @@ NTSTATUS NTAPI IoCreateDeviceSecure(_In_ PDRIVER_OBJECT DriverObject, _In_ ULONG
                                     _In_ PCUNICODE_STRING DefaultSDDLString, _In_opt_ LPCGUID DeviceClassGuid,
                                     _Outptr_ PDEVICE_OBJECT *DeviceObject);
 
+DEVPROPTYPE PiPrepareDeviceText(PWSTR *Text, PULONG Size);
+DEVPROPTYPE PiDeviceTextType(PCWSTR Text, ULONG Count);
+NTSTATUS PiReadDeviceText(PKEY_VALUE_FULL_INFORMATION Information, PVOID Buffer, PULONG Length);
+
 /* pnpregutil.c */
 
 NTSTATUS IopGetParentIdPrefix(_In_ PDEVICE_NODE DeviceNode, _Out_ PUNICODE_STRING Prefix);
@@ -582,5 +591,22 @@ NTSTATUS IopCreateArcName(_In_ PUNICODE_STRING ArcName,
                           _In_ PUNICODE_STRING DeviceName);
 VOID IopMarkBootPartition(_In_ PLOADER_PARAMETER_BLOCK LoaderBlock);
 NTSTATUS IopAnnounceBootDevice(_In_ PDEVICE_OBJECT DeviceObject);
+
+/* Sends a request whose packet names the event and the status block, and answers with its final status */
+FORCEINLINE
+NTSTATUS
+IopCallDriverAndWait(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PKEVENT Finished,
+    _In_ PIO_STATUS_BLOCK Answer)
+{
+    NTSTATUS Status = IoCallDriver(DeviceObject, Irp);
+
+    if (Status != STATUS_PENDING) return Status;
+
+    KeWaitForSingleObject(Finished, Executive, KernelMode, FALSE, NULL);
+    return Answer->Status;
+}
 
 #endif /* _IOINT_H */
