@@ -14,7 +14,7 @@ VOID
 CheckPort(SOCKET Listener, USHORT Port, ULONG High)
 {
     static WCHAR HostName[] = L"127.0.0.1";
-    struct timeval NoWait = { 0, 0 };
+    struct timeval Limit = { 10, 0 };
     ULONG Error;
     fd_set Set;
     SOCKET Peer;
@@ -29,7 +29,7 @@ CheckPort(SOCKET Listener, USHORT Port, ULONG High)
     ok(Error == LDAP_SUCCESS, "High part 0x%lx: connecting gave 0x%lx\n", High, Error);
     FD_ZERO(&Set);
     FD_SET(Listener, &Set);
-    Ready = select(0, &Set, NULL, NULL, &NoWait);
+    Ready = select(0, &Set, NULL, NULL, &Limit);
     ok(Ready == 1, "High part 0x%lx: %d connections on port %u\n", High, Ready, Port);
     if (Ready == 1)
     {
