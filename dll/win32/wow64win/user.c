@@ -5012,7 +5012,6 @@ NTSTATUS WINAPI wow64_NtUserSystemParametersInfo( UINT *args )
         if (ptr)
         {
             HKL hkl = LongToHandle( *(LONG *)ptr );
-
             return NtUserSystemParametersInfo( action, val, &hkl, winini );
         }
         break;

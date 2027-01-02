@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_GrowFunctionTable(void);
 extern void func_LdrSystemDllRelocation(void);
 extern void func_LdrTlsVector(void);
 extern void func_InformationClassWin11(void);
@@ -181,6 +182,7 @@ extern void func_NtOpenKey(void);
 extern void func_NtOpenKeyEx(void);
 extern void func_NtOpenProcessToken(void);
 extern void func_NtOpenThreadToken(void);
+extern void func_NtOpenTransactionManager(void);
 extern void func_NtPowerInformation(void);
 extern void func_NtProtectVirtualMemory(void);
 extern void func_NtOpenMaximumAllowed(void);
@@ -490,6 +492,7 @@ extern void func_RtlRegistryKeys(void);
 extern void func_RtlUserHeapBoundary(void);
 const struct test winetest_testlist[] =
 {
+    { "GrowFunctionTable", func_GrowFunctionTable },
     { "LdrSystemDllRelocation", func_LdrSystemDllRelocation },
     { "LdrTlsVector", func_LdrTlsVector },
     { "InformationClassWin11", func_InformationClassWin11 },
@@ -667,6 +670,7 @@ const struct test winetest_testlist[] =
     { "NtOpenKey",                      func_NtOpenKey },
     { "NtOpenProcessToken",             func_NtOpenProcessToken },
     { "NtOpenThreadToken",              func_NtOpenThreadToken },
+    { "NtOpenTransactionManager",       func_NtOpenTransactionManager },
     { "NtPowerInformation",             func_NtPowerInformation },
     { "NtProtectVirtualMemory",         func_NtProtectVirtualMemory },
     { "NtOpenMaximumAllowed",           func_NtOpenMaximumAllowed },
