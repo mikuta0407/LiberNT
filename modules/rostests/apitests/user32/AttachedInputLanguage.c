@@ -250,7 +250,8 @@ START_TEST(AttachedInputLanguage)
     CloseHandle(Thread);
     CloseHandle(s_Command);
     CloseHandle(s_Done);
+    SetForegroundWindow(s_FocusWnd);
+    ActivateKeyboardLayout(OldLayout, 0);
     DestroyWindow(s_FocusWnd);
     UnregisterClassW(CLASSNAME, wc.hInstance);
-    ActivateKeyboardLayout(OldLayout, 0);
 }

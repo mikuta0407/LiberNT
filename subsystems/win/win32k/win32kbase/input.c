@@ -294,6 +294,8 @@ W32kSetForegroundInputQueue(
 {
     ASSERT(W32kIsUserLockedExclusive());
     ASSERT(Queue == NULL || Queue->Threads > 0);
+    if (Queue != NULL && Queue != W32kForegroundInput)
+        W32kTakeLastLayout();
     W32kChangeForegroundInput(Queue);
 }
 

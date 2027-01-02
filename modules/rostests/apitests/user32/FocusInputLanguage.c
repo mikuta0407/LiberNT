@@ -23,18 +23,25 @@ typedef struct
     HKL Layout;
 } RECORD;
 
-static HANDLE s_Command, s_Done;
-static PEER_ACTION s_Action;
-static HKL s_Layout;
-static HWND s_MainWnd, s_PeerWnd;
-static DWORD s_PeerTid;
+typedef struct
+{
+    HANDLE Thread, Command, Done;
+    PEER_ACTION Action;
+    HKL Layout;
+    HWND Wnd;
+    DWORD Tid;
+} PEER;
+
+static PEER s_Peers[2];
+static HWND s_MainWnd;
 static RECORD s_Records[8];
 static UINT s_Count;
+static HWND s_RecordWnd;
 
 static LRESULT CALLBACK
 WindowProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
 {
-    if (hwnd == s_PeerWnd && s_Count < _countof(s_Records) &&
+    if (hwnd && hwnd == s_RecordWnd && s_Count < _countof(s_Records) &&
         (Message == WM_INPUTLANGCHANGE || Message == WM_SETFOCUS || (Message == WM_IME_SETCONTEXT && wParam)))
     {
         s_Records[s_Count].Message = Message;
@@ -76,49 +83,58 @@ WaitAndReadMessages(HANDLE Object)
 static DWORD WINAPI
 PeerThread(PVOID Param)
 {
-    s_PeerWnd = CreateTestWindow(300);
+    PEER *Peer = Param;
+
+    Peer->Wnd = CreateTestWindow(300 + 50 * (int)(Peer - s_Peers));
     ReadMessages();
-    SetEvent(s_Done);
-    while (WaitAndReadMessages(s_Command) && s_Action != PeerExit)
+    SetEvent(Peer->Done);
+    while (WaitAndReadMessages(Peer->Command) && Peer->Action != PeerExit)
     {
-        if (s_Action == PeerActivate)
-            ActivateKeyboardLayout(s_Layout, 0);
-        else if (s_Action == PeerTakeFocus)
-            SetForegroundWindow(s_PeerWnd);
+        if (Peer->Action == PeerActivate)
+            ActivateKeyboardLayout(Peer->Layout, 0);
+        else if (Peer->Action == PeerTakeFocus)
+            SetForegroundWindow(Peer->Wnd);
         else
             ReadMessages();
-        SetEvent(s_Done);
+        SetEvent(Peer->Done);
     }
-    DestroyWindow(s_PeerWnd);
+    DestroyWindow(Peer->Wnd);
     return 0;
 }
 
 static void
-RunPeer(PEER_ACTION Action, HKL Layout)
+RunPeer(PEER *Peer, PEER_ACTION Action, HKL Layout)
 {
-    s_Action = Action;
-    s_Layout = Layout;
-    SetEvent(s_Command);
-    ok(WaitAndReadMessages(s_Done), "the peer thread did not answer\n");
+    Peer->Action = Action;
+    Peer->Layout = Layout;
+    SetEvent(Peer->Command);
+    ok(WaitAndReadMessages(Peer->Done), "the peer thread did not answer\n");
 }
 
 static BOOL
 Prepare(HKL Layout)
 {
+    UINT i;
+
     SetForegroundWindow(s_MainWnd);
     ReadMessages();
-    RunPeer(PeerActivate, Layout);
+    for (i = 0; i < _countof(s_Peers); i++)
+        RunPeer(&s_Peers[i], PeerActivate, Layout);
     ActivateKeyboardLayout(Layout, 0);
     ReadMessages();
-    RunPeer(PeerRead, NULL);
+    for (i = 0; i < _countof(s_Peers); i++)
+        RunPeer(&s_Peers[i], PeerRead, NULL);
     if (GetForegroundWindow() != s_MainWnd || GetFocus() != s_MainWnd)
     {
         skip("the test window is not the foreground window with the keyboard focus\n");
         return FALSE;
     }
     ok(GetKeyboardLayout(0) == Layout, "the thread has %p, expected %p\n", GetKeyboardLayout(0), Layout);
-    ok(GetKeyboardLayout(s_PeerTid) == Layout, "the peer thread has %p, expected %p\n", GetKeyboardLayout(s_PeerTid),
-       Layout);
+    for (i = 0; i < _countof(s_Peers); i++)
+    {
+        ok(GetKeyboardLayout(s_Peers[i].Tid) == Layout, "peer thread %u has %p, expected %p\n", i,
+           GetKeyboardLayout(s_Peers[i].Tid), Layout);
+    }
     return TRUE;
 }
 
@@ -144,25 +160,31 @@ CheckNewThread(PCSTR Case, HKL Layout)
 }
 
 static void
-CheckPeerTakesFocus(HKL Layout)
+CheckPeerTakesFocus(PCSTR Case, PEER *Peer, BOOL ByPeer, BOOL Change, HKL Layout)
 {
-    static const UINT Expected[] = { WM_INPUTLANGCHANGE, WM_IME_SETCONTEXT, WM_SETFOCUS };
-    UINT i;
+    static const UINT Messages[] = { WM_INPUTLANGCHANGE, WM_IME_SETCONTEXT, WM_SETFOCUS };
+    const UINT *Expected = Change ? Messages : Messages + 1;
+    UINT i, Count = Change ? 3 : 2;
 
     s_Count = 0;
-    RunPeer(PeerTakeFocus, NULL);
-    RunPeer(PeerRead, NULL);
-    ok(GetForegroundWindow() == s_PeerWnd, "the peer window is not the foreground window\n");
-    ok(s_Count == _countof(Expected), "the peer window got %u messages\n", s_Count);
-    for (i = 0; i < _countof(Expected); i++)
+    s_RecordWnd = Peer->Wnd;
+    if (ByPeer)
+        RunPeer(Peer, PeerTakeFocus, NULL);
+    else
+        SetForegroundWindow(Peer->Wnd);
+    RunPeer(Peer, PeerRead, NULL);
+    s_RecordWnd = NULL;
+    ok(GetForegroundWindow() == Peer->Wnd, "%s: the peer window is not the foreground window\n", Case);
+    ok(s_Count == Count, "%s: the peer window got %u messages\n", Case, s_Count);
+    for (i = 0; i < Count; i++)
     {
-        ok(i < s_Count && s_Records[i].Message == Expected[i], "message %u is 0x%x, expected 0x%x\n", i,
+        ok(i < s_Count && s_Records[i].Message == Expected[i], "%s: message %u is 0x%x, expected 0x%x\n", Case, i,
            i < s_Count ? s_Records[i].Message : 0, Expected[i]);
-        ok(i < s_Count && s_Records[i].Layout == Layout, "the peer thread had %p with message %u, expected %p\n",
-           i < s_Count ? s_Records[i].Layout : NULL, i, Layout);
+        ok(i < s_Count && s_Records[i].Layout == Layout, "%s: the peer thread had %p with message %u, expected %p\n",
+           Case, i < s_Count ? s_Records[i].Layout : NULL, i, Layout);
     }
-    ok(GetKeyboardLayout(s_PeerTid) == Layout, "the peer thread has %p, expected %p\n", GetKeyboardLayout(s_PeerTid),
-       Layout);
+    ok(GetKeyboardLayout(Peer->Tid) == Layout, "%s: the peer thread has %p, expected %p\n", Case,
+       GetKeyboardLayout(Peer->Tid), Layout);
 }
 
 static void
@@ -173,12 +195,24 @@ TestLayouts(HKL First, HKL Second)
         CheckNewThread("before a change", First);
         ActivateKeyboardLayout(Second, 0);
         CheckNewThread("activated by the focus thread", Second);
-        CheckPeerTakesFocus(Second);
+        CheckPeerTakesFocus("activated by the focus thread", &s_Peers[0], TRUE, TRUE, Second);
     }
     if (Prepare(First))
     {
-        RunPeer(PeerActivate, Second);
+        RunPeer(&s_Peers[0], PeerActivate, Second);
         CheckNewThread("activated by the peer thread", Second);
+        ok(GetKeyboardLayout(0) == First, "the focus thread has %p, expected %p\n", GetKeyboardLayout(0), First);
+        CheckPeerTakesFocus("activated by the peer thread", &s_Peers[1], TRUE, TRUE, Second);
+    }
+    if (Prepare(First))
+    {
+        RunPeer(&s_Peers[0], PeerActivate, Second);
+        CheckPeerTakesFocus("moved to another thread", &s_Peers[1], FALSE, TRUE, Second);
+    }
+    if (Prepare(First))
+    {
+        RunPeer(&s_Peers[0], PeerActivate, Second);
+        CheckPeerTakesFocus("moved to the peer thread", &s_Peers[0], FALSE, FALSE, Second);
     }
 }
 
@@ -187,7 +221,7 @@ START_TEST(FocusInputLanguage)
     WNDCLASSW wc = { 0 };
     HKL OldLayout = GetKeyboardLayout(0);
     HKL English, Japanese;
-    HANDLE Thread;
+    UINT i;
 
     English = LoadKeyboardLayoutW(L"00000409", KLF_NOTELLSHELL);
     Japanese = LoadKeyboardLayoutW(L"00000411", KLF_NOTELLSHELL);
@@ -200,24 +234,34 @@ START_TEST(FocusInputLanguage)
     s_MainWnd = CreateTestWindow(50);
     ok(s_MainWnd != NULL, "CreateWindowW failed with error %lu\n", GetLastError());
 
-    s_Command = CreateEventW(NULL, FALSE, FALSE, NULL);
-    s_Done = CreateEventW(NULL, FALSE, FALSE, NULL);
-    Thread = CreateThread(NULL, 0, PeerThread, NULL, 0, &s_PeerTid);
-    ok(Thread != NULL, "CreateThread failed with error %lu\n", GetLastError());
-    if (!Thread)
-        return;
-    ok(WaitAndReadMessages(s_Done), "the peer thread did not start\n");
+    for (i = 0; i < _countof(s_Peers); i++)
+    {
+        PEER *Peer = &s_Peers[i];
+
+        Peer->Command = CreateEventW(NULL, FALSE, FALSE, NULL);
+        Peer->Done = CreateEventW(NULL, FALSE, FALSE, NULL);
+        Peer->Thread = CreateThread(NULL, 0, PeerThread, Peer, 0, &Peer->Tid);
+        ok(Peer->Thread != NULL, "CreateThread failed with error %lu\n", GetLastError());
+        if (!Peer->Thread)
+            return;
+        ok(WaitAndReadMessages(Peer->Done), "the peer thread did not start\n");
+    }
 
     TestLayouts(English, Japanese);
     TestLayouts(Japanese, English);
 
-    s_Action = PeerExit;
-    SetEvent(s_Command);
-    ok(WaitAndReadMessages(Thread), "the peer thread did not exit\n");
-    CloseHandle(Thread);
-    CloseHandle(s_Command);
-    CloseHandle(s_Done);
+    for (i = 0; i < _countof(s_Peers); i++)
+    {
+        s_Peers[i].Action = PeerExit;
+        SetEvent(s_Peers[i].Command);
+        ok(WaitAndReadMessages(s_Peers[i].Thread), "the peer thread did not exit\n");
+        CloseHandle(s_Peers[i].Thread);
+        CloseHandle(s_Peers[i].Command);
+        CloseHandle(s_Peers[i].Done);
+    }
+    SetForegroundWindow(s_MainWnd);
+    ActivateKeyboardLayout(OldLayout, 0);
+    ReadMessages();
     DestroyWindow(s_MainWnd);
     UnregisterClassW(CLASSNAME, wc.hInstance);
-    ActivateKeyboardLayout(OldLayout, 0);
 }

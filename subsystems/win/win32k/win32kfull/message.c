@@ -2994,7 +2994,7 @@ W32kGetMessageLocked(
         return -1;
     }
     W32kLoadUserApiHook(W32Thread);
-    if (W32kOwnsKeyboardInput(W32Thread))
+    if (W32kOwnsKeyboardInput(W32Thread) && W32kThreadInput(W32Thread)->Activating == NULL)
         W32kSyncForegroundLayout(W32Thread);
     Queue = W32kThreadQueue(W32Thread);
 

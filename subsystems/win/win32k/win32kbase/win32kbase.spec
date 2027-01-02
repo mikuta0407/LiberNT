@@ -108,6 +108,7 @@
 @ stdcall W32kNextLayoutLocked(ptr long long)
 @ stdcall W32kGetLayoutToggleKey(long)
 @ stdcall W32kNextDesktop(ptr)
+@ stdcall W32kFollowLastLayout(ptr)
 @ stdcall W32kSyncForegroundLayout(ptr)
 @ stdcall W32kHasWindowStationAccess(long)
 @ stdcall W32kIsOnInputDesktop()

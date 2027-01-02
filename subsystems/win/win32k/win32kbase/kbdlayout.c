@@ -649,6 +649,7 @@ W32kSetForegroundLayout(
     ASSERT(W32kIsUserLockedExclusive());
 
     W32kForegroundLayout = Layout;
+    W32kNewThreadLayout = Layout;
 }
 
 /* A thread of the program in the foreground selected this layout, with the keyboard input or without it */
@@ -1749,6 +1750,28 @@ W32kNextLayoutLocked(
         }
     }
     return NULL;
+}
+
+VOID
+W32kTakeLastLayout(VOID)
+{
+    ASSERT(W32kIsUserLockedExclusive());
+
+    if (W32kNewThreadLayout != NULL && W32kFindLayout(W32kNewThreadLayout) != NULL)
+        W32kForegroundLayout = W32kNewThreadLayout;
+}
+
+VOID
+NTAPI
+W32kFollowLastLayout(
+    _In_ PW32K_THREAD W32Thread)
+{
+    PAGED_CODE();
+    ASSERT(W32kIsUserLockedExclusive());
+    ASSERT(W32Thread == W32kGetCurrentThread());
+
+    W32kTakeLastLayout();
+    W32kSyncForegroundLayout(W32Thread);
 }
 
 /* The caller owns the keyboard input. The activation sends messages and can leave the user lock */
