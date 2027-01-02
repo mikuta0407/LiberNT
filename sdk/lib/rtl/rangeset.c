@@ -472,10 +472,8 @@ NTAPI
 RtlInitializeRangeList(
     _Out_ PRTL_RANGE_LIST RangeList)
 {
+    RtlZeroMemory(RangeList, RTL_SIZEOF_THROUGH_FIELD(RTL_RANGE_LIST, Stamp));
     InitializeListHead(&RangeList->ListHead);
-    RangeList->Flags = 0;
-    RangeList->Count = 0;
-    RangeList->Stamp = 0;
 }
 
 VOID
@@ -483,10 +481,16 @@ NTAPI
 RtlFreeRangeList(
     _In_ PRTL_RANGE_LIST RangeList)
 {
-    RangeList->Flags = 0;
+    PLIST_ENTRY Link = RangeList->ListHead.Flink, Next;
+
+    for (; Link != &RangeList->ListHead; Link = Next)
+    {
+        Next = Link->Flink;
+        RtlpFreeRange(RangeEntry(Link));
+    }
+    InitializeListHead(&RangeList->ListHead);
     RangeList->Count = 0;
-    while (!IsListEmpty(&RangeList->ListHead))
-        RtlpFreeRange(RangeEntry(RemoveHeadList(&RangeList->ListHead)));
+    RangeList->Flags = 0;
 }
 
 NTSTATUS
