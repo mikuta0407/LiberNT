@@ -163,7 +163,8 @@ void TestClient()
     ok_hex(GetWindowLongW(Window, GWL_STYLE), WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_DLGFRAME);
     ok_hex(GetWindowLongW(Window, GWL_EXSTYLE), WS_EX_PALETTEWINDOW);
     Background = GetClassLongPtrW(Window, GCLP_HBRBACKGROUND);
-    ok(Background == COLOR_3DFACE + 1 || Background == reinterpret_cast<ULONG_PTR>(GetSysColorBrush(COLOR_3DFACE)), "The background is %Ix\n", Background);
+    ok(Background == COLOR_3DFACE + 1 || Background == reinterpret_cast<ULONG_PTR>(GetSysColorBrush(COLOR_3DFACE)),
+       "The background is %p\n", reinterpret_cast<void *>(Background));
     ok_hex(GetClassLongW(Window, GCL_STYLE), CS_SAVEBITS | CS_DROPSHADOW);
     ok(GetParent(Window) == NULL, "The window has the owner %p\n", GetParent(Window));
     GetWindowRect(Window, &Place);
