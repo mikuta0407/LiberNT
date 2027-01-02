@@ -15,19 +15,20 @@ static const struct
 {
     const char *Name;
     NTSTATUS Status;
+    LONG LockInitializations;
 } Steps[] =
 {
-    { "no failure", STATUS_SUCCESS },
-    { "alias allocation", STATUS_INSUFFICIENT_RESOURCES },
-    { "second alias query", STATUS_NO_MEMORY },
-    { "device creation", STATUS_OBJECT_NAME_COLLISION },
-    { "security descriptor", STATUS_NO_MEMORY },
-    { "root DCB allocation", STATUS_INSUFFICIENT_RESOURCES },
+    { "no failure", STATUS_SUCCESS, 1 },
+    { "alias allocation", STATUS_INSUFFICIENT_RESOURCES, 0 },
+    { "second alias query", STATUS_NO_MEMORY, 0 },
+    { "device creation", STATUS_OBJECT_NAME_COLLISION, 0 },
+    { "security descriptor", STATUS_NO_MEMORY, 1 },
+    { "root DCB allocation", STATUS_INSUFFICIENT_RESOURCES, 1 },
 };
 
 PNP_VCB NpVcb;
 static ULONG FailingStep, Queries;
-static LONG Allocations, Locks, Devices;
+static LONG Allocations, LockInitializations, Devices;
 static BOOLEAN LockedAtDelete;
 
 PVOID
@@ -47,19 +48,12 @@ ExFreePoolWithTag(PVOID P, ULONG Tag)
     free(P);
 }
 
-NTSTATUS
-ExInitializeResourceLite(PERESOURCE Resource)
+VOID
+ExInitializePushLock(PULONG_PTR PushLock)
 {
-    Locks++;
-    return STATUS_SUCCESS;
-}
-
-NTSTATUS
-ExDeleteResourceLite(PERESOURCE Resource)
-{
-    HOST_CHECK(NpVcb != NULL && Resource == &NpVcb->Lock);
-    Locks--;
-    return STATUS_SUCCESS;
+    HOST_CHECK(NpVcb != NULL && PushLock == &NpVcb->Lock);
+    LockInitializations++;
+    *PushLock = 0;
 }
 
 NTSTATUS
@@ -87,7 +81,8 @@ IoCreateDevice(PDRIVER_OBJECT DriverObject, ULONG DeviceExtensionSize, PUNICODE_
 VOID
 IoDeleteDevice(PDEVICE_OBJECT DeviceObject)
 {
-    LockedAtDelete = Locks != 0;
+    HOST_CHECK(NpVcb != NULL && DeviceObject->DeviceExtension == NpVcb);
+    LockedAtDelete = NpVcb->Lock != 0 || NpVcb->LockOwner != NULL;
     Devices--;
     free(DeviceObject->DeviceExtension);
     free(DeviceObject);
@@ -121,7 +116,7 @@ TestStep(ULONG Step)
 
     FailingStep = Step;
     Queries = 0;
-    Allocations = Locks = Devices = 0;
+    Allocations = LockInitializations = Devices = 0;
     LockedAtDelete = FALSE;
     NpAliases = NULL;
     NpAliasList = NULL;
@@ -136,8 +131,9 @@ TestStep(ULONG Step)
     HOST_CHECK_MSG(Status == Steps[Step].Status, "%s: status %08x, expected %08x", Name, (unsigned)Status, (unsigned)Steps[Step].Status);
     HOST_CHECK_MSG(Devices == Success, "%s: %ld devices", Name, (long)Devices);
     HOST_CHECK_MSG(Allocations == (Success ? 3 : 0), "%s: %ld allocations", Name, (long)Allocations);
-    HOST_CHECK_MSG(Locks == Success, "%s: %ld locks", Name, (long)Locks);
-    HOST_CHECK_MSG(!LockedAtDelete, "%s: the device went away before its lock", Name);
+    HOST_CHECK_MSG(LockInitializations == Steps[Step].LockInitializations, "%s: %ld lock initializations", Name,
+                   (long)LockInitializations);
+    HOST_CHECK_MSG(!LockedAtDelete, "%s: the device went away with its lock held", Name);
     HOST_CHECK_MSG((NpAliases != NULL) == Success, "%s: alias block %p", Name, NpAliases);
     HOST_CHECK_MSG(Lists == (Success ? 3 : 0), "%s: %lu alias lists", Name, (unsigned long)Lists);
     HOST_CHECK_MSG(!Success || NpVcb->RootDcb != NULL, "%s: no root DCB", Name);
