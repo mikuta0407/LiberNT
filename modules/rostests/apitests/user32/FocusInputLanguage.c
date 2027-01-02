@@ -102,6 +102,44 @@ PeerThread(PVOID Param)
     return 0;
 }
 
+static BOOL
+StartPeer(PEER *Peer)
+{
+    Peer->Command = CreateEventW(NULL, FALSE, FALSE, NULL);
+    ok(Peer->Command != NULL, "CreateEventW failed with error %lu\n", GetLastError());
+    Peer->Done = CreateEventW(NULL, FALSE, FALSE, NULL);
+    ok(Peer->Done != NULL, "CreateEventW failed with error %lu\n", GetLastError());
+    if (!Peer->Command || !Peer->Done)
+        return FALSE;
+    Peer->Thread = CreateThread(NULL, 0, PeerThread, Peer, 0, &Peer->Tid);
+    ok(Peer->Thread != NULL, "CreateThread failed with error %lu\n", GetLastError());
+    if (!Peer->Thread)
+        return FALSE;
+    if (!WaitAndReadMessages(Peer->Done))
+    {
+        ok(FALSE, "the peer thread did not start\n");
+        return FALSE;
+    }
+    ok(Peer->Wnd != NULL, "the peer thread has no window\n");
+    return Peer->Wnd != NULL;
+}
+
+static void
+StopPeer(PEER *Peer)
+{
+    if (Peer->Thread)
+    {
+        Peer->Action = PeerExit;
+        SetEvent(Peer->Command);
+        ok(WaitAndReadMessages(Peer->Thread), "the peer thread did not exit\n");
+        CloseHandle(Peer->Thread);
+    }
+    if (Peer->Command)
+        CloseHandle(Peer->Command);
+    if (Peer->Done)
+        CloseHandle(Peer->Done);
+}
+
 static void
 RunPeer(PEER *Peer, PEER_ACTION Action, HKL Layout)
 {
@@ -234,31 +272,16 @@ START_TEST(FocusInputLanguage)
     s_MainWnd = CreateTestWindow(50);
     ok(s_MainWnd != NULL, "CreateWindowW failed with error %lu\n", GetLastError());
 
-    for (i = 0; i < _countof(s_Peers); i++)
+    for (i = 0; i < _countof(s_Peers) && StartPeer(&s_Peers[i]); i++)
+        ;
+    if (i == _countof(s_Peers))
     {
-        PEER *Peer = &s_Peers[i];
-
-        Peer->Command = CreateEventW(NULL, FALSE, FALSE, NULL);
-        Peer->Done = CreateEventW(NULL, FALSE, FALSE, NULL);
-        Peer->Thread = CreateThread(NULL, 0, PeerThread, Peer, 0, &Peer->Tid);
-        ok(Peer->Thread != NULL, "CreateThread failed with error %lu\n", GetLastError());
-        if (!Peer->Thread)
-            return;
-        ok(WaitAndReadMessages(Peer->Done), "the peer thread did not start\n");
+        TestLayouts(English, Japanese);
+        TestLayouts(Japanese, English);
     }
 
-    TestLayouts(English, Japanese);
-    TestLayouts(Japanese, English);
-
     for (i = 0; i < _countof(s_Peers); i++)
-    {
-        s_Peers[i].Action = PeerExit;
-        SetEvent(s_Peers[i].Command);
-        ok(WaitAndReadMessages(s_Peers[i].Thread), "the peer thread did not exit\n");
-        CloseHandle(s_Peers[i].Thread);
-        CloseHandle(s_Peers[i].Command);
-        CloseHandle(s_Peers[i].Done);
-    }
+        StopPeer(&s_Peers[i]);
     SetForegroundWindow(s_MainWnd);
     ActivateKeyboardLayout(OldLayout, 0);
     ReadMessages();
