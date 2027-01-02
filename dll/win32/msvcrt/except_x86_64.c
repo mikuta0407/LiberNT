@@ -83,7 +83,7 @@ static ULONG64 fpieee_fp64_low64( __m128d value )
     return (ULONG64)_mm_cvtsi128_si64(_mm_castpd_si128(value));
 }
 
-#if defined(__clang__)
+#if defined(__clang__) || defined(__GNUC__)
 #define FPIEEE_SSE41_TARGET __attribute__((target("sse4.1")))
 #else
 #define FPIEEE_SSE41_TARGET
