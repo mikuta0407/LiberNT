@@ -7,6 +7,7 @@
  */
 
 #include "ntfspch.h"
+#include "include/openindex.h"
 
 /* GLOBALS *****************************************************************/
 
@@ -27,7 +28,6 @@ PDEVICE_OBJECT NtfsDiskFileSystemDeviceObject;
 #define TAG_FCB 'FftN'
 
 CACHE_MANAGER_CALLBACKS CacheMgrCallbacks;
-FAST_IO_DISPATCH FastIoDispatch;
 NPAGED_LOOKASIDE_LIST IrpContextLookasideList;
 NPAGED_LOOKASIDE_LIST FcbLookasideList;
 NPAGED_LOOKASIDE_LIST AttrCtxtLookasideList;
@@ -187,21 +187,6 @@ DriverEntry(_In_ PDRIVER_OBJECT DriverObject,
 
     // Do not set DO_DIRECT_IO/DO_BUFFERED_IO flags on the FS control device
     // The I/O manager and Cache Manager will decide buffering for file I/O
-
-    // Initialize FastIo dispatch table
-    RtlZeroMemory(&FastIoDispatch, sizeof(FAST_IO_DISPATCH));
-    FastIoDispatch.SizeOfFastIoDispatch = sizeof(FAST_IO_DISPATCH);
-    FastIoDispatch.FastIoCheckIfPossible = NtfsFastIoCheckIfPossible;
-    // Defer to CopyRead/CopyWrite if we later support it, for now return FALSE
-    FastIoDispatch.FastIoRead = NtfsFastIoRead;
-    FastIoDispatch.FastIoWrite = NtfsFastIoWrite;
-    FastIoDispatch.FastIoQueryBasicInfo = NtfsFastIoQueryBasicInfo;
-    FastIoDispatch.FastIoQueryStandardInfo = NtfsFastIoQueryStandardInfo;
-    FastIoDispatch.FastIoQueryNetworkOpenInfo = NtfsFastIoQueryNetworkOpenInfo;
-    FastIoDispatch.AcquireFileForNtCreateSection = (PFAST_IO_ACQUIRE_FILE)NtfsFastIoAcquireFileForNtCreateSection;
-    FastIoDispatch.ReleaseFileForNtCreateSection = (PFAST_IO_RELEASE_FILE)NtfsFastIoReleaseFileForNtCreateSection;
-    FastIoDispatch.FastIoDetachDevice = (PFAST_IO_DETACH_DEVICE)NtfsFastIoDetachDevice;
-    FastIoDispatch.FastIoQueryOpen = NtfsFastIoQueryOpen;
 
     // Register Fast I/O dispatch at driver level so all created FS device objects inherit it
     DriverObject->FastIoDispatch = &FastIoDispatch;
@@ -559,6 +544,7 @@ NtfsDetachDeletedLink(_In_ PNTFS_NATIVE_LCB Lcb)
 {
     PNTFS_LCB_ENTRY LinkEntry = CONTAINING_RECORD(Lcb, NTFS_LCB_ENTRY, Lcb);
 
+    NtfsSetOpenParent(Lcb, NULL);
     RemoveEntryList(&Lcb->ParentEntry);
     InitializeListHead(&Lcb->ParentEntry);
     RemoveEntryList(&LinkEntry->HashEntry);
@@ -1067,8 +1053,7 @@ NtfsCleanupFailedCreate(_In_ PVolumeContextBlock VolCB,
     }
     if (FileCB->NativeCcb.Lcb)
     {
-        ASSERT(FileCB->NativeCcb.Lcb->CleanupCount != 0);
-        FileCB->NativeCcb.Lcb->CleanupCount--;
+        NtfsCleanupOpenLink(VolCB, FileCB->NativeCcb.Lcb);
         DeleteLink = FileCB->DeletePending && FileCB->NativeCcb.Lcb->CleanupCount == 0;
     }
     DeleteRequested = DeleteLink ||
@@ -1317,8 +1302,7 @@ NtfsFsdCleanup(_In_ PDEVICE_OBJECT VolumeDeviceObject,
             }
             if (FileCB->NativeCcb.Lcb)
             {
-                ASSERT(FileCB->NativeCcb.Lcb->CleanupCount != 0);
-                FileCB->NativeCcb.Lcb->CleanupCount--;
+                NtfsCleanupOpenLink(VolCB, FileCB->NativeCcb.Lcb);
                 DeleteLink = FileCB->DeletePending &&
                              !NtfsIsLinkDetached(FileCB->NativeCcb.Lcb) &&
                              (FileCB->NativeCcb.Lcb->CleanupCount == 0 || FileCB->PosixDelete);

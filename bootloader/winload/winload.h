@@ -8,7 +8,6 @@
 #pragma once
 
 #include <bl.h>
-#include <internal/cmboot.h>
 #include <drivers/acpi/acpi.h>
 #include <drivers/bootvid/framebuf.h>
 #include <loader_framebuffer.h>
@@ -52,8 +51,6 @@ typedef struct _OSL_SYSTEM_BLOCK
 
 extern POSL_SYSTEM_BLOCK OslSystemBlock;
 extern PCM_FRAMEBUF_DEVICE_DATA FrameBufferData;
-extern PHHIVE OslSystemHive;
-extern HCELL_INDEX OslControlSet;
 
 VOID
 OslConvertList(
@@ -163,6 +160,10 @@ OslBuildRamdisk(
     _In_ ULONG ImageSize,
     _In_ ULONGLONG ExtraBytes,
     _Out_ PDK_DEVICE Device);
+
+BOOLEAN
+OslLoadVirtualDisk(
+    _Inout_ PDK_DEVICE Device);
 
 BOOLEAN
 OslGetRamdisk(

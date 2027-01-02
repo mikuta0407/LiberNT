@@ -288,7 +288,7 @@ PspAdoptIdleProcess(VOID)
     PsIdleProcess->Pcb.BasePriority = 0;
     PsIdleProcess->Pcb.QuantumReset = 6;
     PsIdleProcess->ActiveThreads = 1;
-    PsIdleProcess->HasAddressSpace = TRUE;
+    PspSetProcessFlag(PsIdleProcess, PSF_HAS_ADDRESS_SPACE_BIT);
     RtlCopyMemory(PsIdleProcess->ImageFileName, "Idle", sizeof("Idle"));
 
     InsertTailList(&PsIdleProcess->ThreadListHead, &Thread->ThreadListEntry);
@@ -364,7 +364,7 @@ PspBuildSystemProcess(VOID)
                         FALSE);
     Process->Pcb.QuantumReset = 6;
     Process->PriorityClass = PROCESS_PRIORITY_CLASS_NORMAL;
-    Process->SystemProcess = TRUE;
+    PspSetProcessFlag3(Process, PSF3_SYSTEM_PROCESS_BIT);
     Process->Protection.Type = PsProtectedTypeProtected;
     Process->Protection.Signer = PsProtectedSignerWinSystem;
     ASSERT(Process->Protection.Level == 0x72);
@@ -405,7 +405,7 @@ PspBuildSystemProcess(VOID)
 
     PsInitialSystemProcess = Process;
     InsertTailList(&PsActiveProcessHead, &Process->ActiveProcessLinks);
-    Process->ProcessInserted = TRUE;
+    PspSetProcessFlag(Process, PSF_PROCESS_INSERTED_BIT);
 
     Status = MmInitializeHandBuiltProcess2(Process);
     if (!NT_SUCCESS(Status)) return FALSE;
@@ -680,25 +680,21 @@ NTSTATUS
 NTAPI
 PsLocateSystemDll(VOID)
 {
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    IO_STATUS_BLOCK IoStatusBlock;
+    OBJECT_ATTRIBUTES Image =
+    {
+        .Length = sizeof(Image),
+        .Attributes = OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
+        .ObjectName = &PsNtDllPathName,
+    };
+    IO_STATUS_BLOCK Answer;
     HANDLE FileHandle;
     NTSTATUS Status;
 
     PAGED_CODE();
 
-    InitializeObjectAttributes(&ObjectAttributes,
-                               &PsNtDllPathName,
-                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
-                               NULL,
-                               NULL);
-
-    Status = ZwOpenFile(&FileHandle,
-                        SYNCHRONIZE | FILE_EXECUTE,
-                        &ObjectAttributes,
-                        &IoStatusBlock,
-                        FILE_SHARE_READ | FILE_SHARE_DELETE,
-                        0);
+    /* Nothing may write to the file while it is open here */
+    Status = ZwOpenFile(&FileHandle, FILE_EXECUTE | SYNCHRONIZE, &Image, &Answer,
+                        FILE_SHARE_DELETE | FILE_SHARE_READ, 0);
     if (!NT_SUCCESS(Status)) return Status;
 
     /* The first section of the image sets its address range, and only this one counts the page mapped after it */
